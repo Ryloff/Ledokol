@@ -222,7 +222,6 @@ onMounted(async () => {
           <h1>{{ section === 'analysis' ? 'Анализ продаж' : 'Сохранённые отчёты' }}</h1>
           <p v-if="section === 'analysis'">Задай вопрос о продажах, сравни периоды или проверь идею в калькуляторе «Что если».</p>
         </div>
-        <span class="mode">{{ status?.demo === false ? 'PostgreSQL' : 'Демо · тестовые данные' }} · МСК</span>
       </header>
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>

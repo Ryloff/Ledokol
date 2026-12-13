@@ -41,7 +41,6 @@ main { width: 100%; max-width: 1300px; margin: 0 auto; padding: 35px clamp(22px,
 .page-header { display: flex; justify-content: space-between; align-items: start; gap: 16px; margin-bottom: 24px; }
 h1 { font-size: clamp(29px, 3.2vw, 42px); letter-spacing: -.045em; line-height: 1.15; font-weight: 750; }
 .page-header p { color: var(--muted); margin-top: 8px; }
-.mode { flex-shrink: 0; color: #335e52; font-size: 12px; background: #e2efe9; border-radius: 6px; padding: 6px 10px; margin-top: 4px; }
 .card { min-width: 0; border: 1px solid var(--border); background: white; border-radius: 13px; padding: 20px; }
 .composer label { display: block; font-size: 14px; font-weight: 700; margin-bottom: 8px; }
 .composer-controls { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
