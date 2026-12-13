@@ -13,7 +13,8 @@ from bi import (METRICS, TIME_DIMENSIONS, TOTAL_INTENT, catalog, clarification, 
                 interpret, make_answer, metric_mentions, query_for, requested_filters)
 from chat import ChatTurn, Mode, chat_answer, use_chat
 from database import ROOT, connect, latest_sale
-from diagnosis import add_analysis, analysis_questions, comparison_period, diagnostic_query
+from diagnosis import add_analysis, analysis_questions, comparison_period, diagnostic_query, verified_analysis
+from explore import EXPLAIN_EDIT, follow_up, report_title
 from giga import Advice, GigaChatError, ReportIntent, load_client
 from quota import token_budget
 
@@ -25,6 +26,7 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     metric_id: str | None = None
     context_question: str | None = Field(default=None, min_length=1, max_length=500)
+    previous_plan: ReportIntent | None = None
     prefer_local: bool = False
     mode: Mode = "auto"
     chat_history: list[ChatTurn] = Field(default_factory=list, max_length=4)
@@ -48,6 +50,12 @@ class SaveQuestion(Question):
     assumed_period: bool = False
     advice: Advice | None = None
     advice_source: Literal["local", "gigachat"] = "local"
+    detailed: bool = False
+
+
+class ExploreRequest(BaseModel):
+    plan: ReportIntent
+    detailed: bool = False
 
 
 @app.exception_handler(OperationalError)
@@ -124,51 +132,77 @@ def resolve_plan(question, latest, metric_id, client):
     return plan, "gigachat", None
 
 
-def report_for(question, plan, latest, parser, notice=None):
+def report_for(question, plan, latest, parser, notice=None, *, detailed=False, explicit=None, client=None, saved=None):
     if isinstance(plan, dict):
         return dict(plan, question=question, parser=parser, parser_notice=notice)
-    sql, params = query_for(plan)
-    with connect() as connection:
-        rows = connection.execute(sql, params).fetchall()
-    return dict(make_answer(plan, latest, rows, sql, params), question=question, metric_id=plan.metric,
-                parser=parser, parser_notice=notice, plan=ReportIntent.from_plan(plan))
-
-
-def detailed_report(report, plan, latest, explicit, client=None, saved=None):
     try:
         reference = comparison_period(plan, latest, explicit)
         if reference == (plan.start, plan.end):
             raise ValueError("Для сравнения укажи два разных периода.")
     except ValueError as error:
-        return dict(clarification(str(error), reason="period"), question=report["question"],
-                    parser=report["parser"], parser_notice=report["parser_notice"])
-    sql, params = diagnostic_query(plan, reference)
+        return dict(clarification(str(error), reason="period"), question=question,
+                    parser=parser, parser_notice=notice)
+    sql, params = query_for(plan)
+    comparison_sql, comparison_params = diagnostic_query(plan, reference)
     with connect() as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         rows = connection.execute(sql, params).fetchall()
-    return add_analysis(report, plan, reference, rows, client,
-                        saved.advice if saved else None, saved.advice_source if saved else "local")
+        totals = connection.execute(comparison_sql, comparison_params).fetchall()
+    report = dict(make_answer(plan, latest, rows, sql, params), question=question, metric_id=plan.metric,
+                  parser=parser, parser_notice=notice, plan=ReportIntent.from_plan(plan))
+    summary = verified_analysis(plan, reference, totals)
+    if any(fact["metric"] == "orders" and fact["current"] for fact in summary["facts"]):
+        report["overview"] = {key: summary[key] for key in ("facts", "previous_period", "comparable")}
+    if not detailed:
+        return report
+    return add_analysis(report, plan, reference, totals, client,
+                        saved.advice if saved else None, saved.advice_source if saved else "local", analysis=summary)
+
+
+@app.post("/api/explore")
+def explore(body: ExploreRequest):
+    latest = data_date()
+    plan = body.plan.to_plan(latest)
+    if isinstance(plan, dict):
+        raise HTTPException(422, "Сначала уточни параметры отчёта.")
+    return report_for(report_title(plan), plan, latest, "local", detailed=body.detailed)
 
 
 @app.post("/api/ask")
 def ask(body: Question):
     question, metric_id = question_with_context(body)
+    latest = None
+    if body.previous_plan and body.mode != "chat" and not metric_id and not body.previous_plan.issue:
+        latest = data_date()
+        previous = body.previous_plan.to_plan(latest)
+        if EXPLAIN_EDIT.fullmatch(question.lower().replace("ё", "е")):
+            title = f"{question} · {report_title(previous)}"
+            return report_for(title, previous, latest, "local", detailed=True,
+                              client=None if body.prefer_local else load_client())
+        edited = follow_up(question, previous, latest)
+        if edited is not None:
+            title = question if isinstance(edited, dict) else report_title(edited)
+            return report_for(title, edited, latest, "local")
     client = None if body.prefer_local else load_client()
     if use_chat(question, body.mode, metric_id):
         return chat_answer(question, body.chat_history, client)
-    latest = data_date()
+    latest = latest or data_date()
     analysis_request = analysis_questions(question)
     plan_question = analysis_request[0] if analysis_request else question
     if analysis_request and not metric_id and not metric_mentions(plan_question):
         candidate = interpret(plan_question, latest)
         if not isinstance(candidate, dict) or candidate["reason"] != "data":
             metric_id = "revenue"
-    plan, parser, notice = resolve_plan(plan_question, latest, metric_id, client)
+    # A parsed pair has already been separated into two time ranges. Sending
+    # only half a comparison to the intent model can trigger a false ambiguity.
+    if analysis_request and analysis_request[1] and (metric_id or metric_mentions(plan_question)):
+        plan, parser, notice = interpret(plan_question, latest, metric_id), "local", None
+    else:
+        plan, parser, notice = resolve_plan(plan_question, latest, metric_id, client)
     if analysis_request and metric_id and isinstance(plan, dict) and plan["reason"] == "metric":
         plan, parser = interpret(plan_question, latest, metric_id), "local"
-    report = report_for(question, plan, latest, parser, notice)
-    if analysis_request and report["type"] == "answer":
-        return detailed_report(report, plan, latest, analysis_request[1], None if notice else client)
-    return report
+    return report_for(question, plan, latest, parser, notice, detailed=bool(analysis_request),
+                      explicit=analysis_request[1] if analysis_request else None, client=None if notice else client)
 
 
 @app.get("/api/reports")
@@ -191,10 +225,9 @@ def save_report(body: SaveQuestion):
             if body.metric_id and plan.metric != body.metric_id:
                 raise HTTPException(422, "Показатель в плане отчёта не совпадает с выбранным.")
             plan = replace(plan, assumed_period=body.assumed_period)
-        answer = report_for(body.question, plan, latest, body.parser)
         analysis_request = analysis_questions(body.question)
-        if analysis_request and answer["type"] == "answer":
-            answer = detailed_report(answer, plan, latest, analysis_request[1], saved=body)
+        answer = report_for(body.question, plan, latest, body.parser, detailed=body.detailed or bool(analysis_request),
+                            explicit=analysis_request[1] if analysis_request else None, saved=body)
     else:
         answer = ask(body)
     if answer["type"] != "answer":

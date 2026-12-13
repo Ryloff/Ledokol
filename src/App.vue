@@ -1,18 +1,18 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import ReportVisualization from './ReportVisualization.vue'
+import ReportControls from './ReportControls.vue'
+import ScenarioLab from './ScenarioLab.vue'
+import { downloadReport, scenarioFromText } from './reportTools'
 
 const ChatAnswer = defineAsyncComponent(() => import('./ChatAnswer.vue'))
 const samples = [
-  { question: 'Выручка по регионам за 4 квартал', mode: 'report' },
-  { question: 'Выручка по месяцам за ноябрь 2026', mode: 'report' },
-  { question: 'Сколько заказов по месяцам за год', mode: 'report' },
-  { question: 'Выручка по неделям за последние 4 недели', mode: 'report' },
-  { question: 'Валовая маржа по категориям за ноябрь', mode: 'report' },
-  { question: 'Продажи за ноябрь', mode: 'report' },
+  { question: 'Выручка по регионам за ноябрь 2026', mode: 'report' },
+  { question: 'Сравни выручку за октябрь и ноябрь', mode: 'report' },
+  { question: 'Средний чек за последние 3 дня', mode: 'report' },
+  { question: 'Валовая прибыль по неделям за ноябрь', mode: 'report' },
   { question: 'Как увеличить продажи?', mode: 'report' },
   { question: 'Объясни средний чек на примере', mode: 'chat' },
-  { question: 'Придумай идеи для промо магазина', mode: 'chat' },
 ]
 const amount = new Intl.NumberFormat('ru-RU')
 const signed = new Intl.NumberFormat('ru-RU', { signDisplay: 'exceptZero', maximumFractionDigits: 2 })
@@ -28,6 +28,8 @@ const saving = ref(false)
 const loadingReports = ref(false)
 const status = ref(null)
 const error = ref('')
+const scenario = ref(null)
+const lab = ref(null)
 
 const result = computed(() => selected.value?.answer)
 const periods = computed(() => result.value?.explain)
@@ -52,7 +54,29 @@ async function api(path, body) {
   return data
 }
 
-async function ask(question, metricId = null, contextQuestion = null, preferLocal = false, requestMode = mode.value) {
+function selectResult(entry) {
+  scenario.value = null
+  selected.value = entry
+  history.value.unshift(entry)
+  history.value.length = Math.min(history.value.length, 20)
+}
+
+async function explore(changes, detailed = false) {
+  if (busy.value || !result.value?.plan) return
+  const plan = { ...result.value.plan, ...changes }
+  busy.value = true
+  error.value = ''
+  try {
+    const answer = await api('explore', { plan, detailed })
+    selectResult({ question: answer.question, metricId: answer.metric_id, answer })
+  } catch (problem) {
+    error.value = problem.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function ask(question, metricId = null, contextQuestion = null, preferLocal = false, requestMode = mode.value, previousPlan = null) {
   if (!question.trim() || busy.value) return
   section.value = 'analysis'
   busy.value = true
@@ -62,6 +86,7 @@ async function ask(question, metricId = null, contextQuestion = null, preferLoca
     const body = {
       question: question.trim(), metric_id: metricId, context_question: contextQuestion, prefer_local: preferLocal,
       mode: requestMode,
+      previous_plan: previousPlan,
       chat_history: requestMode === 'report' ? [] : selected.value?.chatContext ?? [],
     }
     const answer = await api('ask', body)
@@ -74,8 +99,7 @@ async function ask(question, metricId = null, contextQuestion = null, preferLoca
     if (answer.type === 'chat' && answer.parser === 'gigachat') {
       entry.chatContext = [...body.chat_history, { question: entry.question, answer: answer.text.slice(0, 6000) }].slice(-4)
     }
-    selected.value = entry
-    history.value.unshift(entry)
+    selectResult(entry)
   } catch (problem) {
     input.value = question
     error.value = problem.message
@@ -84,9 +108,24 @@ async function ask(question, metricId = null, contextQuestion = null, preferLoca
   }
 }
 
+async function showScenario(params) {
+  scenario.value = params
+  await nextTick()
+  const panel = lab.value?.$el
+  if (panel) {
+    panel.open = true
+    panel.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+}
+
 function submit() {
+  const params = mode.value === 'chat' ? null : scenarioFromText(input.value)
+  if (params && canSimulate.value) {
+    input.value = ''
+    return showScenario(params)
+  }
   const context = mode.value !== 'chat' && result.value?.reason === 'metric' ? selected.value.question : null
-  return ask(input.value, null, context)
+  return ask(input.value, null, context, false, mode.value, mode.value === 'chat' ? null : result.value?.plan)
 }
 
 function askSample(sample) {
@@ -95,6 +134,7 @@ function askSample(sample) {
 }
 
 function view(entry) {
+  scenario.value = null
   selected.value = entry
   error.value = ''
   section.value = 'analysis'
@@ -128,6 +168,7 @@ async function save() {
       assumed_period: entry.answer.explain.assumed_period,
       advice: entry.answer.analysis?.advice,
       advice_source: entry.answer.analysis?.source,
+      detailed: !!entry.answer.analysis,
     })
     entry.id = saved.id
     if (selected.value === entry) selected.value = { ...entry }
@@ -137,6 +178,8 @@ async function save() {
     saving.value = false
   }
 }
+
+const canSimulate = computed(() => result.value?.overview?.facts.some(f => f.metric === 'gross_profit' && f.current > 0))
 
 onMounted(async () => {
   const demo = ask(samples[0].question, null, null, true, 'report')
@@ -171,7 +214,7 @@ onMounted(async () => {
       <header class="page-header">
         <div>
           <h1>{{ section === 'analysis' ? 'Анализ продаж' : 'Сохранённые отчёты' }}</h1>
-          <p v-if="section === 'analysis'">Получи отчёт по данным или задай обычный вопрос GigaChat.</p>
+          <p v-if="section === 'analysis'">Задай вопрос о продажах, сравни периоды или проверь идею в калькуляторе «Что если».</p>
         </div>
         <span class="mode">Демо · тестовые данные</span>
       </header>
@@ -193,11 +236,14 @@ onMounted(async () => {
               </label>
             </div>
             <div class="input-row">
-              <input id="question" v-model="input" type="text" maxlength="500" placeholder="Спроси про продажи или предложи тему для разговора">
+              <input id="question" v-model="input" type="text" maxlength="500"
+                :placeholder="result?.plan && mode !== 'chat' ? 'Новый вопрос или уточнение, например «А по неделям?»' : 'Задай вопрос ассистенту'">
               <button type="submit" class="primary" :disabled="busy || !input.trim()">Спросить <span aria-hidden="true">→</span></button>
             </div>
           </form>
           <div class="samples" aria-label="Примеры вопросов">
+            <button v-if="canSimulate && mode !== 'chat'" class="scenario-link" type="button" :disabled="busy"
+              @click="showScenario({ price: -10, volume: 20, cost: 0 })">Что если дать скидку 10%, а заказы вырастут на 20%?</button>
             <button type="button" v-for="sample in samples" :key="sample.question" :disabled="busy" @click="askSample(sample)">{{ sample.question }}</button>
           </div>
         </section>
@@ -237,16 +283,30 @@ onMounted(async () => {
                 <p class="question">{{ selected.question }}</p>
                 <h2>{{ result.metric }}</h2>
               </div>
-              <button type="button" class="outline" :disabled="saving || !!selected.id" @click="save">
-                {{ selected.id ? 'Сохранён' : saving ? 'Сохраняю…' : 'Сохранить' }}
-              </button>
+              <div class="report-actions">
+                <button v-if="result.chart?.labels.length || result.value != null" type="button" class="outline"
+                  aria-label="Скачать отчёт в CSV" @click="downloadReport(result)">↓ CSV</button>
+                <button type="button" class="outline" :disabled="saving || !!selected.id" @click="save">
+                  {{ selected.id ? 'Сохранён' : saving ? 'Сохраняю…' : 'Сохранить' }}
+                </button>
+              </div>
             </div>
-            <ReportVisualization :report="result" />
+            <ReportControls v-if="result.plan" :key="selected.question + JSON.stringify(result.plan)" :report="result" @explore="explore" />
+            <ReportVisualization :report="result" @explore="explore" />
+            <button v-if="result.overview?.comparable && !analysis" class="text-button" type="button"
+              @click="explore({}, true)">Что повлияло на выручку? Показать разбор →</button>
+            <ScenarioLab v-if="canSimulate" ref="lab" :key="JSON.stringify(result.plan)" :scenario="scenario" :facts="result.overview.facts" />
           </section>
           <section class="card calculation">
             <h2>Как посчитано</h2>
             <dl>
               <dt>Формула</dt><dd>{{ periods.formula }}</dd>
+              <template v-if="result.plan && catalog.length">
+                <dt><label for="metric">Сменить показатель</label></dt>
+                <dd><select id="metric" :value="result.plan.metric_id" @change="explore({metric_id: $event.target.value})">
+                  <option v-for="metric in catalog" :key="metric.id" :value="metric.id">{{ metric.name }}</option>
+                </select></dd>
+              </template>
               <dt>Период</dt>
               <dd>
                 {{ periods.period }}

@@ -1,26 +1,45 @@
 import re
 from calendar import monthrange
 from datetime import date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 
-from bi import DIMENSIONS, METRICS, format_amount, period
+from bi import DIMENSIONS, METRICS, MONTHS, format_amount, period
 from giga import Advice, GigaChatError
 
 ANALYSIS_QUESTION = re.compile(
-    r"\b(?:почему|из-за чего|что повлияло|проанализируй|"
+    r"\b(?:почему|из-за чего|что повлияло|проанализируй|сравни\b|сравнить\b|"
     r"как\b.{0,60}\b(?:увелич|подня|повыс|улучш|растит|нараст)|"
     r"что\s+(?:(?:можно|нужно|стоит)\s+)?(?:сделать|проверить|попробовать)|"
     r"посоветуй|рекомендац)"
 )
 COMPARISON = re.compile(r"\s+(?:по сравнению с|относительно|против|в сравнении с)\s+")
+MONTH_TOKEN = rf"(?:{'|'.join(MONTHS)}|май|мае)\w*"
+PAIR = re.compile(
+    rf"\b(?P<first>{MONTH_TOKEN}(?:\s+20\d{{2}})?|20\d{{2}})\s+"
+    rf"(?P<link>и|с|со)\s+(?P<second>{MONTH_TOKEN}(?:\s+20\d{{2}})?|20\d{{2}})\b"
+)
 TOTAL = (0, 0, 0, 0)
 DIMENSION_MASKS = {"region": 3, "category": 5, "manager": 6}
 
 
 def analysis_questions(question):
     normalized = question.lower().replace("ё", "е")
-    if not ANALYSIS_QUESTION.search(normalized):
+    if not ANALYSIS_QUESTION.search(normalized) and not COMPARISON.search(normalized):
         return None
     parts = COMPARISON.split(normalized, maxsplit=1)
+    if len(parts) == 1 and (pair := PAIR.search(normalized)):
+        current, previous = pair["first"], pair["second"]
+        if pair["link"] == "и":
+            previous, current = current, previous
+        # A single year after two month names applies to both.
+        if not current.isdigit() and not previous.isdigit():
+            year = re.search(r"\b20\d{2}\b", pair[0])
+            if year:
+                if not current[-1].isdigit():
+                    current += " " + year[0]
+                if not previous[-1].isdigit():
+                    previous += " " + year[0]
+        return normalized[:pair.start()] + current + normalized[pair.end():], previous
     return parts[0], parts[1] if len(parts) == 2 else None
 
 
@@ -34,6 +53,8 @@ def comparison_period(plan, latest, explicit):
     if explicit:
         if plan.assumed_period:
             raise ValueError("Укажи отчётный период перед словами «по сравнению с».")
+        if re.search(MONTH_TOKEN, explicit) and not re.search(r"\b20\d{2}\b", explicit):
+            explicit += f" {plan.start.year}"
         start, end, assumed = period(explicit, latest)
         if assumed:
             raise ValueError("Укажи месяц, квартал или год для сравнения.")
@@ -76,8 +97,15 @@ def range_label(start, end):
 def change(current, previous):
     if current is None or previous is None:
         return dict(current=current, previous=previous, delta=None, percent=None)
-    return dict(current=current, previous=previous, delta=current - previous,
+    return dict(current=current, previous=previous, delta=round(current - previous, 2),
                 percent=round((current - previous) / previous * 100, 1) if previous else None)
+
+
+def ratio(numerator, denominator, digits=0):
+    if not denominator:
+        return None
+    value = (Decimal(numerator) / denominator).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+    return float(value) if digits else int(value)
 
 
 def verified_analysis(plan, reference, rows):
@@ -89,17 +117,15 @@ def verified_analysis(plan, reference, rows):
     metrics = [
         ("revenue", current[0], previous[0]),
         ("orders", current[1], previous[1]),
-        ("avg_check", round(current[0] / current[1], 2) if current[1] else None,
-         round(previous[0] / previous[1], 2) if previous[1] else None),
+        ("avg_check", ratio(current[0], current[1]), ratio(previous[0], previous[1])),
         ("units", current[2], previous[2]),
     ]
-    if plan.metric in {"cost", "gross_profit", "gross_margin"}:
-        gross = [revenue - cost for revenue, _, _, cost in (current, previous)]
-        margins = [round(profit / values[0] * 100, 2) if values[0] else None
-                   for profit, values in zip(gross, (current, previous))]
-        metrics.extend([
-            ("cost", current[3], previous[3]), ("gross_profit", *gross), ("gross_margin", *margins),
-        ])
+    gross = [revenue - cost for revenue, _, _, cost in (current, previous)]
+    margins = [ratio(profit * 100, values[0], 2)
+               for profit, values in zip(gross, (current, previous))]
+    metrics.extend([
+        ("cost", current[3], previous[3]), ("gross_profit", *gross), ("gross_margin", *margins),
+    ])
     facts = [
         dict(metric=metric, label=METRICS[metric][0], unit=METRICS[metric][1], **change(
             now if current[1] else None, then if previous[1] else None,
@@ -137,12 +163,23 @@ def local_advice(analysis):
         if orders_delta < 0 else
         "Проверь, какие товары и каналы дали рост заказов, и сравни их с сегментами без роста."
     )
+    category = next((group["values"][0]["label"] for group in analysis["groups"]
+                     if group["dimension"] == "Категория"), None)
+    bundles = {
+        "Электроника": "Покажи рядом с устройством совместимый чехол или кабель. Оставь контрольной группе обычную карточку товара.",
+        "Одежда": "Собери готовый образ из вещи и аксессуара. Покажи его части посетителей, остальным оставь обычную карточку.",
+        "Дом и сад": "Предложи комплект для пересадки растений с грунтом и кашпо. В контрольной группе показывай товары по отдельности.",
+        "Продукты": "Собери корзину по рецепту ужина с добавлением всех ингредиентов за один клик. Сравни с обычной выдачей продуктов.",
+    }
+    experiment = bundles.get(category, "Покажи части покупателей комплект с подходящим дополнением, остальным оставь отдельные товары.")
+    if category in bundles:
+        first_action = f"Начни с категории «{category}». У неё самое крупное изменение выручки по модулю. " + first_action
     return Advice(hypotheses=hypotheses, actions=[
         first_action,
         "Попроси команду продаж сверить цены, скидки и состав корзины. Найди позиции, которые чаще исчезают из заказов или продаются со скидкой.",
         "Возьми одну версию причины и проверь её в пилоте. Сравни выручку, количество заказов и средний чек с похожим сегментом.",
     ], experiments=[
-        "Набор к популярному товару. В одной группе покажи комплект с подходящим дополнением, в другой оставь отдельные товары. Сравни средний чек и конверсию.",
+        experiment + " Проверь средний чек, конверсию и валовую прибыль на посетителя.",
         "Возврат ходового товара. В категории с падением заказов восстанови наличие найденных популярных позиций, а похожую категорию используй для сравнения. Проверь число заказов и долю дней без товара.",
     ])
 
@@ -161,8 +198,9 @@ def explain_revenue(factors):
     return f"Изменение выручки объясняется изменением показателя «{main}»."
 
 
-def add_analysis(report, plan, reference, rows, client=None, saved_advice=None, saved_source="local"):
-    analysis = verified_analysis(plan, reference, rows)
+def add_analysis(report, plan, reference, rows, client=None, saved_advice=None, saved_source="local", *, analysis=None):
+    if analysis is None:
+        analysis = verified_analysis(plan, reference, rows)
     report["analysis"] = analysis
     if not analysis["comparable"]:
         analysis["unavailable"] = "В одном из периодов нет заказов. Для вывода о динамике выбери два периода с данными."

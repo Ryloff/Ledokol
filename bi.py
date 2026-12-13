@@ -30,9 +30,9 @@ METRICS = {
 }
 FINANCIAL_METRICS = ("revenue", "cost", "gross_profit", "gross_margin")
 DIMENSIONS = {
-    "region": (r"по\s+(регион|город)", "region", "Регион"),
-    "category": (r"по\s+категор", "category", "Категория"),
-    "manager": (r"по\s+(менеджер|сотрудник)", "manager", "Менеджер"),
+    "region": (r"по\s+(регион|город)|топ[- ]?\d+\s+(регион|город)", "region", "Регион"),
+    "category": (r"по\s+категор|топ[- ]?\d+\s+категор", "category", "Категория"),
+    "manager": (r"по\s+(менеджер|сотрудник)|топ[- ]?\d+\s+(менеджер|сотрудник)", "manager", "Менеджер"),
     "month": (r"по\s+месяц|помесяч", "date_trunc('month', sale_date)::date", "Месяц"),
     "week": (r"по\s+недел|понедельно|еженедельн|кажд\w+\s+недел", "date_trunc('week', sale_date)::date", "Неделя"),
     "day": (r"по\s+дням|по\s+дню|ежедневн|кажд\w+\s+день|подневно", "sale_date", "Дата"),
@@ -40,7 +40,7 @@ DIMENSIONS = {
 TIME_DIMENSIONS = {"month", "week", "day"}
 TOTAL_INTENT = re.compile(r"\b(?:суммарн\w*|итого|всего|общ[а-я]+|одной цифрой|без разбивки|без группировки)\b")
 FILTERS = {
-    "region": {"Москва": "москв", "Санкт-Петербург": "петербург|питер", "Казань": "казан",
+    "region": {"Москва": r"москв|\bмск\b", "Санкт-Петербург": r"петербург|питер|\bспб\b", "Казань": "казан",
                "Новосибирск": "новосибирск", "Екатеринбург": "екатеринбург"},
     "category": {"Электроника": "электроник", "Одежда": "одежд", "Дом и сад": "дом и сад|для дома",
                  "Продукты": "продукт"},
@@ -123,6 +123,43 @@ def period(question, latest, *, today=None):
         if start > end:
             raise ValueError("Начало периода должно быть раньше окончания.")
         return start, end, False
+    numeric_dates = re.findall(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b", question)
+    if numeric_dates:
+        if len(numeric_dates) != 1 or re.search(r"\b(?:с|по|до)\s+\d{1,2}\.", question):
+            raise ValueError("Укажи диапазон в формате «с 01.11.2026 по 15.11.2026».")
+        day, month, year = map(int, numeric_dates[0])
+        try:
+            target = date(year, month, day)
+        except ValueError:
+            raise ValueError("Укажи существующую дату в формате ДД.ММ.ГГГГ.") from None
+        return target, target, False
+    months = "|".join(MONTHS)
+    named_dates = re.search(
+        rf"\b(?:с\s+)?(\d{{1,2}})(?:\s+({months})\w*(?:\s+(20\d{{2}}))?)?"
+        rf"(?:\s+(?:по|до)\s+|\s*[–—-]\s*)(\d{{1,2}})\s+({months})\w*(?:\s+(20\d{{2}}))?\b",
+        question,
+    )
+    if named_dates:
+        first, m1, y1, last, m2, y2 = named_dates.groups()
+        start_month, end_month = MONTHS.index(m1 or m2) + 1, MONTHS.index(m2) + 1
+        crosses_year = int(start_month > end_month)
+        end_year = int(y2) if y2 else int(y1) + crosses_year if y1 else latest.year
+        start_year = int(y1) if y1 else end_year - crosses_year
+        try:
+            start = date(start_year, start_month, int(first))
+            end = date(end_year, end_month, int(last))
+        except ValueError:
+            raise ValueError("Проверь даты начала и конца периода.") from None
+        if start > end:
+            raise ValueError("Начало периода должно быть раньше окончания.")
+        return start, end, False
+    single_day = re.search(rf"\b(\d{{1,2}})\s+({months})\w*\s+(20\d{{2}})\b", question)
+    if single_day:
+        try:
+            target = date(int(single_day[3]), MONTHS.index(single_day[2]) + 1, int(single_day[1]))
+        except ValueError:
+            raise ValueError("Проверь число и месяц.") from None
+        return target, target, False
     counts = "|".join(SHORT_NUMBERS)
     days_ago = re.search(rf"\b(\d{{1,3}}|{counts})\s+(?:дня|дней|день|суток)\s+назад\b", question)
     if days_ago:
@@ -196,9 +233,8 @@ def period(question, latest, *, today=None):
         final_month = 3 * number
         return date(year, final_month - 2, 1), date(year, final_month, monthrange(year, final_month)[1]), False
     if month_matches:
-        stems = "|".join(MONTHS)
-        if re.search(rf"\b(?:с|по|за)\s+\d{{1,2}}\s|\b\d{{1,2}}\s+(?:{stems})", question):
-            raise ValueError("Этот отчёт поддерживает целый месяц. Укажи месяц без отдельных дат.")
+        if re.search(rf"\b(?:с|по|за)\s+\d{{1,2}}\s|\b\d{{1,2}}\s+(?:{months})", question):
+            raise ValueError("Для одного дня укажи дату в формате ДД.ММ.ГГГГ.")
         month = month_matches[0]
         return date(year, month, 1), date(year, month, monthrange(year, month)[1]), False
     if re.search(rf"\b(?:{previous}|текущ\w*)\s+мес", question):
@@ -254,6 +290,8 @@ def query_for(plan):
     params = [plan.start, plan.end]
     conditions = ["sale_date BETWEEN %s AND %s"]
     for column, values in plan.filters.items():
+        if column not in FILTERS:
+            raise ValueError("Неизвестный фильтр")
         conditions.append(f"{column} = ANY(%s)")
         params.append(values)
     selection = f"{dimension} AS dim, " if dimension else ""
@@ -273,6 +311,23 @@ def format_amount(value, unit):
 
 def amount_sentence(prefix, value, unit):
     return (prefix + format_amount(value, unit)).rstrip(".") + "."
+
+
+def drill_targets(plan, rows):
+    """Keep exact bucket boundaries separate from localized chart labels."""
+    for key, _ in rows:
+        if plan.dimension in TIME_DIMENSIONS:
+            end = key
+            if plan.dimension == "month":
+                end = key.replace(day=monthrange(key.year, key.month)[1])
+            elif plan.dimension == "week":
+                end += timedelta(days=6)
+            yield {"start": max(key, plan.start).isoformat(), "end": min(end, plan.end).isoformat()}
+        elif key in FILTERS[plan.dimension]:
+            field = {"region": "regions", "category": "categories", "manager": "managers"}[plan.dimension]
+            yield {field: [key]}
+        else:
+            yield None
 
 
 def make_answer(plan, latest, rows, sql, params):
@@ -296,7 +351,8 @@ def make_answer(plan, latest, rows, sql, params):
         elif plan.dimension == "day":
             data = [(f"{day:%d.%m.%Y}", metric) for day, metric in rows]
         chart = dict(kind="line" if plan.dimension in TIME_DIMENSIONS else "bar", labels=[row[0] for row in data],
-                     values=[numeric(row[1]) for row in data], dimension=DIMENSIONS[plan.dimension][2], partial=partial)
+                     values=[numeric(row[1]) for row in data], dimension=DIMENSIONS[plan.dimension][2], partial=partial,
+                     targets=list(drill_targets(plan, rows)))
         if data:
             label, largest = max(data, key=lambda row: row[1])
             text = amount_sentence(f"Максимум — {label}, ", numeric(largest), unit)

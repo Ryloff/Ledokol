@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import ReportChart from './ReportChart.vue'
+const emit = defineEmits(['explore'])
 
 const props = defineProps({
   report: { type: Object, required: true },
@@ -8,6 +9,12 @@ const props = defineProps({
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
 const tableOverride = ref(null)
+function drill(index) {
+  const target = props.report.chart?.targets?.[index]
+  if (!target) return
+  const next = { month: 'day', week: 'day', day: 'category', category: 'region', region: 'category', manager: 'category' }
+  emit('explore', { ...target, dimension: next[props.report.plan.dimension], limit: 0 })
+}
 
 const rows = computed(() => {
   const chart = props.report.chart
@@ -50,7 +57,10 @@ function toggleTable() {
   </div>
 
   <template v-else-if="multiple">
-    <ReportChart :chart="report.chart" :unit="report.unit" />
+    <ReportChart :chart="report.chart" :unit="report.unit" @drill="drill" />
+    <p v-if="report.chart.targets?.some(Boolean)" class="report-period-note">
+      Нажми на столбец, точку или строку таблицы, чтобы открыть подробности.
+    </p>
     <p v-if="hasPartial" class="report-period-note">
       Крайние периоды могут быть неполными. В таблице отмечены строки, где учтены только даты внутри запроса и доступных данных.
     </p>
@@ -69,7 +79,8 @@ function toggleTable() {
           <tbody>
             <tr v-for="(row, index) in rows" :key="index">
               <th scope="row">
-                {{ row.label }}
+                <button v-if="report.chart.targets?.[index]" class="text-button" type="button" @click="drill(index)">{{ row.label }} ↗</button>
+                <template v-else>{{ row.label }}</template>
                 <small v-if="row.partial" class="partial-period">{{ partialLabel }}</small>
               </th>
               <td>{{ number.format(row.value) }}</td>

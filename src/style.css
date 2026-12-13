@@ -46,7 +46,7 @@ h1 { font-size: clamp(29px, 3.2vw, 42px); letter-spacing: -.045em; line-height: 
 .composer label { display: block; font-size: 14px; font-weight: 700; margin-bottom: 8px; }
 .composer-controls { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 .composer label.mode-picker { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
-.mode-picker select { font: inherit; color: var(--ink); background: #f5faf7; border: 1px solid #cbd9d5; border-radius: 6px; padding: 3px 6px; }
+.mode-picker select, .calculation select { font: inherit; max-width: 100%; color: var(--ink); background: #f5faf7; border: 1px solid #cbd9d5; border-radius: 6px; padding: 5px 6px; }
 .input-row { display: flex; gap: 8px; }
 .input-row input { min-width: 0; flex: 1; padding: 11px 12px; border: 1px solid #cbd9d5; border-radius: 8px; color: var(--ink); }
 .input-row input::placeholder { color: #61716e; }
@@ -58,8 +58,12 @@ h1 { font-size: clamp(29px, 3.2vw, 42px); letter-spacing: -.045em; line-height: 
 .outline:hover:enabled, .samples button:hover:enabled { background: #e9f5ef; }
 .samples { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
 .samples button { padding: 6px 9px; text-align: left; border: 1px solid #d5e4df; color: #23594b; background: #f4f9f6; border-radius: 6px; font-size: 12px; }
+.samples .scenario-link { color: #075b48; background: #ddf5eb; border-color: #9fd9c3; font-weight: 650; }
 .result-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(218px, 1fr); gap: 14px; margin-top: 15px; align-items: start; }
-.report-header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.report-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px; }
+.report-header > div:first-child { flex: 1 1 200px; min-width: 0; }
+.report-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.report-actions button { padding: 7px 10px; }
 .report-header h2 { font-size: 23px; letter-spacing: -.025em; margin: 3px 0; }
 .report-header p, .question { color: var(--muted); overflow-wrap: anywhere; }
 .question { font-size: 13px; }
@@ -86,7 +90,7 @@ td:last-child, th:last-child { text-align: right; }
 .report-period-note { margin: 4px 0 7px; color: var(--muted); font-size: 12px; }
 .partial-period { display: block; color: var(--muted); font-size: 11px; }
 .calculation h2, .metrics h2, .clarification h2 { font-size: 17px; }
-.calculation dl { display: grid; grid-template-columns: 1fr; gap: 3px; margin: 13px 0 12px; }
+.calculation dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 13px 0 12px; }
 .calculation dt { color: var(--muted); font-size: 12px; }
 .calculation dd { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
 .calculation small { display: block; color: var(--muted); margin-top: 2px; }
@@ -150,6 +154,21 @@ td:last-child, th:last-child { text-align: right; }
   .result-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 610px) {
+  .composer .samples { flex-wrap: nowrap; overflow-x: auto; padding: 3px 0 7px; }
+  .composer .samples button { flex-shrink: 0; max-width: 80%; }
+  .analysis-table table, .analysis-table tbody { display: block; }
+  .analysis-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .analysis-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 7px 0; border-top: 1px solid var(--border); }
+  .analysis-table td, .analysis-table th { padding: 2px; border: none; font-size: 13px; }
+  .analysis-table td { white-space: normal; }
+  .analysis-table th { grid-column: 1 / -1; }
+  .analysis-table td:nth-child(2) { text-align: left; }
+  .analysis-table td:nth-child(2)::before { content: 'Базовый'; }
+  .analysis-table td:nth-child(3)::before { content: 'Отчётный'; }
+  .analysis-table td:last-child { grid-column: 1 / -1; font-weight: 600; }
+  .analysis-table td:last-child::before { content: 'Изменение'; float: left; }
+  .analysis-table td::before { display: block; font-size: 11px; color: var(--muted); }
+  .analysis-table small { display: inline; }
   .workspace { display: block; }
   .sidebar { padding: 13px; }
   .sidebar nav { margin-top: 10px; display: flex; flex-wrap: wrap; }
