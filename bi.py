@@ -1,7 +1,10 @@
 import re
 from calendar import monthrange
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
+
+from time_windows import (DEMO, MSK, SALES, day_bounds, moscow_now, parse_window,
+                          time_label, window_dates)
 
 MONTHS = "январ феврал март апрел мая июн июл август сентябр октябр ноябр декабр".split()
 MONTH_LABELS = "янв фев мар апр май июн июл авг сен окт ноя дек".split()
@@ -11,7 +14,7 @@ SHORT_NUMBERS = {
     "четырех": 4, "пяти": 5, "шести": 6, "семь": 7, "семи": 7, "восемь": 8, "девять": 9, "десять": 10,
 }
 METRICS = {
-    "revenue": ("Выручка", "₽", r"выручк|доход|оборот", "SUM(amount)",
+    "revenue": ("Выручка", "₽", r"выручк|доход|оборот|заработал|сумм\w* продаж|сколько денег|(?:принес|получил)\w*.{0,35}денег", "SUM(amount)",
                 "Сумма оплаченных заказов", "Выручка по регионам за 4 квартал"),
     "orders": ("Количество заказов", "шт.", r"заказ", "COUNT(DISTINCT order_id)",
                "Число уникальных оплаченных заказов", "Сколько заказов по месяцам за год"),
@@ -21,13 +24,21 @@ METRICS = {
               "Суммарное количество товаров в оплаченных заказах", "Проданные единицы по менеджерам за три месяца"),
     "cost": ("Себестоимость", "₽", r"\bсебестоим|\bcogs\b", "SUM(cost)",
              "Сумма тестовой себестоимости проданных товаров", "Себестоимость за прошлую неделю"),
-    "gross_profit": ("Валовая прибыль", "₽", r"\bвалов\w+\s+прибыл|\bмарж\w*\s+в рубл", "SUM(amount - cost)",
+    "gross_profit": ("Валовая прибыль", "₽", r"\bвалов\w+\s+прибыл|\bмарж\w*\s+в рубл|\bприбыльн", "SUM(amount - cost)",
                      "Выручка минус себестоимость, без учёта операционных расходов и налогов",
                      "Валовая прибыль по неделям за ноябрь 2026"),
     "gross_margin": ("Валовая маржа", "%", r"\bмаржинальност|\bмарж(?:[ауыеий]|ой)?\b",
                      "ROUND(100 * SUM(amount - cost)::numeric / NULLIF(SUM(amount), 0), 2)",
                      "Валовая прибыль ÷ выручка × 100%", "Валовая маржа по категориям за ноябрь 2026"),
+    "median": ("Медианный чек", "₽", r"медиан\w*\s+(?:чек|стоимост|сумм)",
+               "ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY amount))::numeric, 2)",
+               "Середина упорядоченного ряда сумм заказов", "Медианный чек по городам за вчера"),
+    "max_order": ("Самый крупный заказ", "₽", r"(?:максимальн|крупн|дорог|больш)\w* (?:чек|заказ)",
+                  "MAX(amount)", "Максимальная сумма заказа", "Максимальный чек по категориям за ноябрь"),
+    "min_order": ("Самый маленький заказ", "₽", r"(?:минимальн|маленьк|дешев)\w* (?:чек|заказ)",
+                  "MIN(amount)", "Минимальная сумма заказа", "Минимальный чек за последние сутки"),
 }
+EXTRA_METRICS = {"median", "max_order", "min_order"}
 FINANCIAL_METRICS = ("revenue", "cost", "gross_profit", "gross_margin")
 DIMENSIONS = {
     "region": (r"по\s+(регион|город)|топ[- ]?\d+\s+(регион|город)", "region", "Регион"),
@@ -36,8 +47,13 @@ DIMENSIONS = {
     "month": (r"по\s+месяц|помесяч", "date_trunc('month', sale_date)::date", "Месяц"),
     "week": (r"по\s+недел|понедельно|еженедельн|кажд\w+\s+недел", "date_trunc('week', sale_date)::date", "Неделя"),
     "day": (r"по\s+дням|по\s+дню|ежедневн|кажд\w+\s+день|подневно", "sale_date", "Дата"),
+    "hour": (r"по\s+часам|почасов", "date_trunc('hour', sold_at AT TIME ZONE 'Europe/Moscow')", "Час"),
+    "quarter_hour": (r"каждые\s+15\s+минут", "date_bin('15 minutes', sold_at AT TIME ZONE 'Europe/Moscow', timestamp '2000-01-01')", "15 минут"),
+    "minute": (r"по\s+минутам|поминут", "date_trunc('minute', sold_at AT TIME ZONE 'Europe/Moscow')", "Минута"),
+    "weekday": (r"по дням недели|день недели", "EXTRACT(ISODOW FROM sale_date)::int", "День недели"),
 }
-TIME_DIMENSIONS = {"month", "week", "day"}
+STEPS = {"hour": timedelta(hours=1), "quarter_hour": timedelta(minutes=15), "minute": timedelta(minutes=1)}
+TIME_DIMENSIONS = {"month", "week", "day", *STEPS}
 TOTAL_INTENT = re.compile(r"\b(?:суммарн\w*|итого|всего|общ[а-я]+|одной цифрой|без разбивки|без группировки)\b")
 FILTERS = {
     "region": {"Москва": r"москв|\bмск\b", "Санкт-Петербург": r"петербург|питер|\bспб\b", "Казань": "казан",
@@ -58,6 +74,39 @@ class Plan:
     filters: dict[str, list[str]]
     limit: int | None
     requested_end: date | None = None
+    window: tuple[datetime, datetime] | None = None
+    rank: str = ""
+    secondary: str = ""
+    more: tuple[str, ...] = ()
+    min_amount: int = 0
+    max_amount: int = 0
+    days: str = ""
+
+    def bounds(self):
+        return self.window or (self.start, self.end)
+
+    def interval_label(self):
+        if self.window:
+            return time_label(*self.window)
+        return f"{self.start:%d.%m.%Y} – {self.end:%d.%m.%Y}"
+
+    def conditions(self, params, prefix=""):
+        conditions = []
+        for column, values in self.filters.items():
+            if column not in FILTERS:
+                raise ValueError("Неизвестный фильтр")
+            conditions.append(f"{prefix}{column} = ANY(%s)")
+            params.append(values)
+        if self.min_amount:
+            conditions.append(f"{prefix}amount >= %s")
+            params.append(self.min_amount)
+        if self.max_amount:
+            conditions.append(f"{prefix}amount <= %s")
+            params.append(self.max_amount)
+        if self.days:
+            op = ">" if self.days == "weekend" else "<="
+            conditions.append(f"EXTRACT(ISODOW FROM {prefix}sale_date) {op} 5")
+        return conditions
 
 
 def catalog():
@@ -72,11 +121,47 @@ def clarification(text, keys=(), reason="metric"):
                 options=[dict(label=METRICS[key][0], metric_id=key) for key in keys])
 
 
+RANK_LOW = re.compile(r"\b(?:худш|наименее|меньше всего|минимальн|низк|минусовой|слабейш|антитоп)")
+RANK_HIGH = re.compile(r"\b(?:лучш|больше всего|больш[еи]й|наиболее|наибольш|максимальн|лидир|сам(?:ая|ый|ое|ые|ом|ую)\b|рекорд|топ|пик\b|выше всего)")
+RANK_DIMS = {
+    "week": r"недел", "month": r"месяц", "day": r"день\b|дн[яеюи]", "hour": r"час\b|часов",
+    "region": r"город|регион|где\b", "category": r"категор", "manager": r"менеджер|сотрудник|продавец|кто\b",
+}
+
+
+def ranking(text):
+    low = RANK_LOW.search(text)
+    if not low and not RANK_HIGH.search(text):
+        return "", None
+    dims = grouping_mentions(text)
+    if len(dims) == 1:
+        return ("asc" if low else "desc"), dims[0]
+    matches = []
+    for key, pattern in RANK_DIMS.items():
+        for match in re.finditer(rf"\b(?:{pattern})", text):
+            if re.search(r"(?:\d+|за|последн\w*|прошл\w*|эт\w*|текущ\w*)\s+$", text[:match.start()]) and not re.search(
+                    r"(?:топ[- ]?\d+|лучш\w*|худш\w*)\s+$", text[:match.start()]):
+                continue
+            matches.append((match.start(), key))
+    if not matches:
+        return "", None
+    return ("asc" if low else "desc"), min(matches)[1]
+
+
 def metric_mentions(question):
     normalized = question.lower().replace("ё", "е")
     keys = [key for key, (_, _, pattern, _, _, _) in METRICS.items() if re.search(pattern, normalized)]
     if "gross_profit" in keys and "gross_margin" in keys and re.search(r"\bмарж\w*\s+в рубл", normalized):
         keys.remove("gross_margin")
+    if not keys and ranking(normalized)[0] and re.search(r"\bприбыл", normalized):
+        keys.append("gross_profit")
+    if EXTRA_METRICS.intersection(keys):
+        if "средн" not in normalized and "avg_check" in keys:
+            keys.remove("avg_check")
+        if "orders" in keys and not re.search(r"сколько заказ|количеств\w* заказ", normalized):
+            keys.remove("orders")
+    if "orders" in keys and len(keys) > 1 and re.search(r"заказ\w* (?:от|до|дороже|дешевле|свыше|больше|на сумму)", normalized):
+        keys.remove("orders")
     return keys
 
 
@@ -93,7 +178,10 @@ def missing_financial_data(question):
 
 
 def grouping_mentions(question):
+    question = re.sub(r"\s+и\s+(?=(?:категориям|городам|регионам|менеджерам|месяцам|неделям)\b)", " по ", question)
     dimensions = [key for key, (pattern, _, _) in DIMENSIONS.items() if re.search(pattern, question)]
+    if "weekday" in dimensions and "day" in dimensions:
+        dimensions.remove("day")
     if not dimensions and re.search(r"\bдинамик|\bкак\s+(?:изменял|менял)", question):
         return ["month"]
     return dimensions
@@ -101,6 +189,10 @@ def grouping_mentions(question):
 
 def requested_filters(question):
     normalized = question.lower().replace("ё", "е")
+    if re.search(r"час|минут|\d:\d\d|времен|сегодня|вчера|сутки", normalized):
+        normalized = re.sub(r"\bпо\s+(?:московскому времени|москве|мск)\b|(?<!в )\bмск\b", "", normalized)
+    else:
+        normalized = re.sub(r"\bпо мск\b", "", normalized)
     filters = {
         column: [label for label, pattern in labels.items() if re.search(pattern, normalized)]
         for column, labels in FILTERS.items()
@@ -109,7 +201,7 @@ def requested_filters(question):
 
 
 def period(question, latest, *, today=None):
-    today = today or date.today()
+    today = today or moscow_now().date()
     complete_dates = re.search(
         r"\bс\s+(\d{1,2})\.(\d{1,2})\.(20\d{2})\s+по\s+(\d{1,2})\.(\d{1,2})\.(20\d{2})\b",
         question,
@@ -255,49 +347,120 @@ def period(question, latest, *, today=None):
     return latest - timedelta(days=89), latest, True
 
 
-def interpret(question, latest, selected_metric=None):
+def amount_bounds(text):
+    match = re.search(r"\b(?:заказ\w*|чек\w*)\s+(?:на сумму\s+)?(от|до|дороже|дешевле|свыше|больше|меньше)\s+"
+                      r"(\d+(?:[ \u00a0]\d{3})*)(?:\s+до\s+(\d+(?:[ \u00a0]\d{3})*))?", text)
+    if not match:
+        return text, 0, 0
+    op, amount, high = match.groups()
+    value = int("".join(amount.split()))
+    lo, hi = 0, 0
+    if op in {"до", "дешевле", "меньше"}:
+        hi = value - int(op != "до")
+    else:
+        lo = value + int(op != "от")
+        hi = int("".join(high.split())) if high else 0
+    if (not lo and not hi) or hi < 0 or (hi and hi < lo) or max(lo, hi) > 2_147_483_647:
+        raise ValueError("Проверь границы суммы заказа в рублях.")
+    return text[:match.start()] + text[match.end():], lo, hi
+
+
+def interpret(question, latest, selected_metric=None, *, now=None):
     normalized = question.lower().replace("ё", "е")
+    rank, rank_dimension = ranking(normalized)
     if not selected_metric and (unavailable := missing_financial_data(normalized)):
         return clarification(unavailable, FINANCIAL_METRICS, reason="data")
     keys = [selected_metric] if selected_metric else metric_mentions(question)
-    if len(keys) != 1:
-        if len(keys) > 1:
+    if not keys or len(keys) > 5 or (len(keys) > 1 and " или " in normalized):
+        if keys:
             return clarification("Какой показатель посчитать в этом отчёте?", keys)
-        if re.search(r"\bпродаж", normalized):
+        if re.search(r"\b(?:продаж|продал|продан|реализова)", normalized):
             return clarification("Что посчитать под продажами?", METRICS)
         if re.search(r"\bприбыл", normalized):
             return clarification("Какую прибыль посчитать? По текущим данным доступна валовая прибыль.",
                                  ("gross_profit",), reason="data")
         return clarification("Такого показателя пока нет в каталоге. Можно выбрать один из доступных.", METRICS)
     try:
-        start, end, assumed = period(normalized, latest)
+        now = now or moscow_now()
+        def calendar(text):
+            return period(text, latest, today=now.date())
+        timing, lo, hi = amount_bounds(normalized)
+        if rank_dimension == "hour" and "по часам" not in normalized:
+            timing = re.sub(r"\bчас\b(?!\s+назад)", "", timing, count=1)
+        window = parse_window(timing, calendar, now)
+        if window:
+            start, end = window_dates(*window)
+            assumed = False
+        else:
+            start, end, assumed = calendar(timing)
     except ValueError as error:
         return clarification(str(error), reason="period")
     dimensions = grouping_mentions(normalized)
-    if len(dimensions) > 1:
-        return clarification("Оставь в вопросе одну группировку для этого отчёта.", reason="dimension")
-    limit = re.search(r"\bтоп[- ]?(\d{1,3})\b", normalized)
-    return Plan(keys[0], start, min(end, latest) if start <= latest else end, assumed,
-                dimensions[0] if dimensions else None,
+    if len(dimensions) > 2 or (len(dimensions) == 2 and not any(d in FILTERS for d in dimensions)):
+        return clarification("Выбери до двух разрезов, например по неделям и регионам.", reason="dimension")
+    if len(dimensions) == 2 and dimensions[1] not in FILTERS:
+        dimensions.reverse()
+    if not window and ("за все время" in normalized or "за всю историю" in normalized):
+        start, end, assumed = date(2021, 1, 1) if DEMO else date(1900, 1, 1), latest, False
+    if not rank and dimensions and dimensions[0] in STEPS and assumed:
+        start = end = now.date()
+        assumed = False
+    limit = re.search(r"\b(?:анти)?топ[- ]?(\d{1,3})\b", normalized)
+    if len(dimensions) == 2 and rank:
+        rank_dimension = dimensions[0]
+    return Plan(keys[0], start, min(end, latest) if start <= latest and not window else end, assumed,
+                rank_dimension or (dimensions[0] if dimensions else None),
                 requested_filters(normalized),
-                min(max(int(limit[1]), 1), 100) if limit else None,
-                requested_end=end if start <= latest < end else None)
+                min(max(int(limit[1]), 1), 100) if limit else (5 if rank else None),
+                requested_end=end if start <= latest < end and not window else None, window=window, rank=rank,
+                secondary=dimensions[1] if len(dimensions) == 2 else "", more=tuple(keys[1:]),
+                min_amount=lo, max_amount=hi,
+                days="weekend" if "выходн" in normalized else "weekday" if "будн" in normalized else "")
+
+
+def complete_periods(plan, earliest, latest, now):
+    start = earliest if plan.assumed_period else max(plan.start, earliest)
+    end = min(plan.end, latest)
+    if plan.window and plan.dimension not in {"day", "week", "month"}:
+        return plan
+    if plan.dimension in {"day", "week", "month"}:
+        end = min(end, now.date() - timedelta(days=1))
+        if plan.window:
+            if plan.window[0].time() != datetime.min.time():
+                start = max(start, plan.window[0].date() + timedelta(days=1))
+            end = min(end, plan.window[1].date() - timedelta(days=1))
+        if plan.dimension == "week":
+            start += timedelta(days=(-start.weekday()) % 7)
+            end -= timedelta(days=(end.weekday() + 1) % 7)
+        elif plan.dimension == "month":
+            if start.day > 1:
+                start += timedelta(days=monthrange(start.year, start.month)[1] - start.day + 1)
+            if end.day < monthrange(end.year, end.month)[1]:
+                end = end.replace(day=1) - timedelta(days=1)
+        plan = replace(plan, window=None)
+    if start > end:
+        raise ValueError("В выбранном интервале нет полных периодов для рейтинга. Расширь диапазон дат.")
+    return replace(plan, start=start, end=end, requested_end=None)
 
 
 def query_for(plan):
     _, _, _, expression, _, _ = METRICS[plan.metric]
     dimension = DIMENSIONS[plan.dimension][1] if plan.dimension else None
-    params = [plan.start, plan.end]
-    conditions = ["sale_date BETWEEN %s AND %s"]
-    for column, values in plan.filters.items():
-        if column not in FILTERS:
-            raise ValueError("Неизвестный фильтр")
-        conditions.append(f"{column} = ANY(%s)")
-        params.append(values)
+    params = list(plan.bounds())
+    conditions = ["sold_at >= %s AND sold_at < %s" if plan.window else "sale_date BETWEEN %s AND %s"]
+    conditions.extend(plan.conditions(params))
     selection = f"{dimension} AS dim, " if dimension else ""
-    sql = f"SELECT {selection}{expression} AS value\nFROM analytics.sales\nWHERE " + "\n  AND ".join(conditions)
+    details = ", SUM(amount), SUM(cost), COUNT(DISTINCT order_id)" if plan.rank else ""
+    details += "".join(", " + METRICS[metric][3] for metric in plan.more)
+    if plan.secondary:
+        details += ", " + DIMENSIONS[plan.secondary][1]
+    sql = f"SELECT {selection}{expression} AS value{details}\nFROM {SALES}\nWHERE " + "\n  AND ".join(conditions)
     if dimension:
-        sql += "\nGROUP BY 1\nORDER BY " + ("1" if plan.dimension in TIME_DIMENSIONS else "value DESC, 1")
+        order = "1" if plan.dimension in TIME_DIMENSIONS else "value DESC, 1"
+        if plan.rank:
+            order = "value ASC NULLS LAST, 1" if plan.rank == "asc" else "value DESC NULLS LAST, 1"
+        extra_group = ", " + DIMENSIONS[plan.secondary][1] if plan.secondary else ""
+        sql += "\nGROUP BY 1" + extra_group + "\nORDER BY " + order + extra_group
         if plan.limit:
             sql += "\nLIMIT %s"
             params.append(plan.limit)
@@ -313,17 +476,53 @@ def amount_sentence(prefix, value, unit):
     return (prefix + format_amount(value, unit)).rstrip(".") + "."
 
 
+def fill_demo_gaps(plan, rows, now):
+    """Include empty slots only for additive measures in the covered demo stream."""
+    if (not DEMO or not rows or plan.rank or plan.secondary or plan.limit or plan.dimension not in STEPS
+            or not {plan.metric, *plan.more} <= {"revenue", "orders", "units", "cost", "gross_profit"}):
+        return rows
+    start, end = plan.window or day_bounds(plan.start, plan.end)
+    if start.date() <= date(2026, 12, 10):
+        return rows
+    step = STEPS[plan.dimension]
+    slot = start.replace(second=0, microsecond=0, tzinfo=None)
+    slot -= timedelta(seconds=(slot.hour * 3600 + slot.minute * 60) % int(step.total_seconds()))
+    stop = min(end, now).replace(tzinfo=None)
+    by_slot = {row[0]: row for row in rows}
+    result = []
+    while slot < stop:
+        result.append(by_slot.get(slot, (slot, *([0] * (1 + len(plan.more))))))
+        slot += step
+    return result
+
+
 def drill_targets(plan, rows):
     """Keep exact bucket boundaries separate from localized chart labels."""
     for key, _ in rows:
-        if plan.dimension in TIME_DIMENSIONS:
+        if plan.dimension in STEPS or (plan.window and plan.dimension in TIME_DIMENSIONS):
+            if plan.dimension in STEPS:
+                first = key.replace(tzinfo=MSK)
+                last = first + STEPS[plan.dimension]
+            else:
+                end = key
+                if plan.dimension == "month":
+                    end = key.replace(day=monthrange(key.year, key.month)[1])
+                elif plan.dimension == "week":
+                    end += timedelta(days=6)
+                first, last = day_bounds(key, end)
+            if plan.window:
+                first, last = max(first, plan.window[0]), min(last, plan.window[1])
+            start_date, end_date = window_dates(first, last)
+            yield dict(start=start_date.isoformat(), end=end_date.isoformat(),
+                       from_time=first.isoformat(), until_time=last.isoformat())
+        elif plan.dimension in TIME_DIMENSIONS:
             end = key
             if plan.dimension == "month":
                 end = key.replace(day=monthrange(key.year, key.month)[1])
             elif plan.dimension == "week":
                 end += timedelta(days=6)
             yield {"start": max(key, plan.start).isoformat(), "end": min(end, plan.end).isoformat()}
-        elif key in FILTERS[plan.dimension]:
+        elif plan.dimension in FILTERS and key in FILTERS[plan.dimension]:
             field = {"region": "regions", "category": "categories", "manager": "managers"}[plan.dimension]
             yield {field: [key]}
         else:
@@ -332,15 +531,28 @@ def drill_targets(plan, rows):
 
 def make_answer(plan, latest, rows, sql, params):
     name, unit, _, _, formula, _ = METRICS[plan.metric]
-    numeric = float if unit == "%" else int
+    numeric = float if unit == "%" or plan.metric == "median" else int
     chart = None
     value = None
+    leader = None
+    side = [row[-1] for row in rows] if plan.secondary else []
+    offset = 1 + int(bool(plan.dimension)) + (3 if plan.rank else 0)
+    columns = [dict(metric=METRICS[key][0], unit=METRICS[key][1],
+                    values=[float(row[offset + index]) if row[offset + index] is not None else None for row in rows])
+               for index, key in enumerate(plan.more)]
+    if plan.rank and rows:
+        leader = rows[0]
+    if plan.dimension:
+        rows = [row[:2] for row in rows]
     if plan.start > latest:
         text = f"За этот период данных ещё нет. Последняя доступная дата — {latest:%d.%m.%Y}."
     elif plan.dimension:
         data = rows
         partial = []
-        if plan.dimension == "month":
+        if plan.dimension == "weekday":
+            names = "Понедельник Вторник Среда Четверг Пятница Суббота Воскресенье".split()
+            data = [(names[day - 1], metric) for day, metric in rows]
+        elif plan.dimension == "month":
             data = [(f"{MONTH_LABELS[day.month - 1]} {day.year}", metric) for day, metric in rows]
             partial = [day < plan.start or date(day.year, day.month, monthrange(day.year, day.month)[1]) > plan.end
                        for day, _ in rows]
@@ -350,10 +562,32 @@ def make_answer(plan, latest, rows, sql, params):
             partial = [day < plan.start or day + timedelta(days=6) > plan.end for day, _ in rows]
         elif plan.dimension == "day":
             data = [(f"{day:%d.%m.%Y}", metric) for day, metric in rows]
-        chart = dict(kind="line" if plan.dimension in TIME_DIMENSIONS else "bar", labels=[row[0] for row in data],
+        elif plan.dimension in STEPS:
+            data = [(f"{hour:%d.%m %H:%M}", metric) for hour, metric in rows]
+            first, last = plan.window or day_bounds(plan.start, plan.end)
+            last = min(last, moscow_now())
+            partial = [hour.replace(tzinfo=MSK) < first or hour.replace(tzinfo=MSK) + STEPS[plan.dimension] > last
+                       for hour, _ in rows]
+        if side:
+            data = [(f"{label} · {group}", value) for (label, value), group in zip(data, side)]
+        chart = dict(kind="line" if plan.dimension in TIME_DIMENSIONS and not plan.rank and not side else "bar", labels=[row[0] for row in data],
                      values=[numeric(row[1]) for row in data], dimension=DIMENSIONS[plan.dimension][2], partial=partial,
                      targets=list(drill_targets(plan, rows)))
-        if data:
+        if side:
+            chart["dimension"] += " · " + DIMENSIONS[plan.secondary][2]
+            key = {"region": "regions", "category": "categories", "manager": "managers"}[plan.secondary]
+            for target, label in zip(chart["targets"], side):
+                if target is not None:
+                    target[key] = [label]
+        if leader:
+            label, best = data[0]
+            direction = "Минимум" if plan.rank == "asc" else "Максимум"
+            if plan.dimension == "week" and plan.metric == "gross_profit":
+                direction = "Наименее прибыльная неделя" if plan.rank == "asc" else "Самая прибыльная неделя"
+            text = f"{direction} — {label}. " + amount_sentence(f"{name} — ", numeric(best), unit)
+            chart["leader"] = dict(label=label, value=numeric(best), revenue=leader[2], cost=leader[3], orders=leader[4],
+                                   gap=abs(numeric(best) - numeric(data[1][1])) if len(data) > 1 else None)
+        elif data:
             label, largest = max(data, key=lambda row: row[1])
             text = amount_sentence(f"Максимум — {label}, ", numeric(largest), unit)
         else:
@@ -363,10 +597,14 @@ def make_answer(plan, latest, rows, sql, params):
         text = amount_sentence(f"{name} — ", value, unit) if value is not None else "Данных для расчёта нет."
     filter_labels = {"region": "Регион", "category": "Категория", "manager": "Менеджер"}
     filters = ", ".join(f"{filter_labels[key]} — {', '.join(values)}" for key, values in plan.filters.items())
+    filters = ", ".join(filter(None, [filters, f"Заказы от {plan.min_amount} ₽" if plan.min_amount else "",
+                                      f"Заказы до {plan.max_amount} ₽" if plan.max_amount else "",
+                                      {"weekend": "Выходные", "weekday": "Будни"}.get(plan.days)]))
     coverage = (f"Запрошено по {plan.requested_end:%d.%m.%Y}. Учтены данные по {plan.end:%d.%m.%Y}."
                 if plan.requested_end else None)
-    return dict(type="answer", text=text, metric=name, unit=unit, chart=chart, value=value,
+    return dict(type="answer", text=text, metric=name, unit=unit, chart=chart, value=value, columns=columns,
                 sql=sql, parameters=params, explain=dict(
-                    formula=formula, period=f"{plan.start:%d.%m.%Y} – {plan.end:%d.%m.%Y}",
+                    formula=formula, period=plan.interval_label(),
                     assumed_period=plan.assumed_period, filters=filters or "Все данные за период",
-                    source="PostgreSQL · analytics.sales", freshness=f"{latest:%d.%m.%Y}", coverage=coverage))
+                    source=f"PostgreSQL · {SALES}", freshness=f"{latest:%d.%m.%Y}", coverage=coverage,
+                    demo=DEMO, timed=bool(plan.window or plan.dimension in STEPS)))

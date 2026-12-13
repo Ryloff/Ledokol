@@ -7,6 +7,7 @@ from pathlib import Path
 import psycopg
 
 from bi import FILTERS
+from time_windows import SALES
 
 ROOT = Path(__file__).resolve().parent
 LOCAL = ROOT / ".local"
@@ -58,4 +59,4 @@ def connect(read_only=True):
 
 
 def latest_sale(connection):
-    return connection.execute("SELECT max(sale_date) FROM analytics.sales").fetchone()[0]
+    return connection.execute(f"SELECT max(sale_date) FROM {SALES}").fetchone()[0]

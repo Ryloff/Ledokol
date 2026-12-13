@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from typing import Literal
 
@@ -9,14 +10,15 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
-from bi import (METRICS, TIME_DIMENSIONS, TOTAL_INTENT, catalog, clarification, grouping_mentions,
-                interpret, make_answer, metric_mentions, query_for, requested_filters)
+from bi import (EXTRA_METRICS, METRICS, STEPS, TIME_DIMENSIONS, TOTAL_INTENT, catalog, clarification, complete_periods, grouping_mentions,
+                fill_demo_gaps, interpret, make_answer, metric_mentions, query_for, requested_filters)
 from chat import ChatTurn, Mode, chat_answer, use_chat
 from database import ROOT, connect, latest_sale
 from diagnosis import add_analysis, analysis_questions, comparison_period, diagnostic_query, verified_analysis
 from explore import EXPLAIN_EDIT, follow_up, report_title
 from giga import Advice, GigaChatError, ReportIntent, load_client
 from quota import token_budget
+from time_windows import DEMO, SALES, WINDOW_WORDS, day_bounds, moscow_now, stamp
 
 app = FastAPI(title="BI без аналитика")
 DIST = ROOT / "dist"
@@ -68,7 +70,7 @@ def health():
     with connect() as connection:
         latest = latest_sale(connection)
     client = load_client()
-    return {"status": "ok", "database": "PostgreSQL", "latest_sale": latest,
+    return {"status": "ok", "database": "PostgreSQL", "latest_sale": latest, "demo": DEMO,
             "mode": "gigachat" if client else "local", "model": client.model if client else None}
 
 
@@ -108,15 +110,23 @@ def question_with_context(body):
 
 def resolve_plan(question, latest, metric_id, client):
     local = interpret(question, latest, metric_id)
-    if not client:
+    if not client or (not isinstance(local, dict) and (
+        local.window or local.rank or local.dimension in STEPS or local.days or local.secondary
+        or local.more or local.metric in EXTRA_METRICS or local.min_amount or local.max_amount
+    )):
         return local, "local", None
     if isinstance(local, dict) and (local["reason"] in {"period", "dimension", "data"}
+                                   or (not metric_id and not metric_mentions(question)
+                                       and re.search(r"\b(?:продал|продаж|продан)", question.lower())
+                                       and WINDOW_WORDS.search(question.lower()))
                                    or (not metric_id and len(metric_mentions(question)) > 1)):
         return local, "local", None
     try:
         plan = client.interpret(question, latest, metric_id).to_plan(latest)
     except GigaChatError as error:
         return local, "local", str(error)
+    if isinstance(plan, dict) and not isinstance(local, dict) and plan["reason"] == "metric":
+        return local, "local", None
     if not isinstance(local, dict) and not isinstance(plan, dict):
         # Preserve periods and filters that can already be verified from the question.
         dates = {} if local.assumed_period else {
@@ -124,17 +134,53 @@ def resolve_plan(question, latest, metric_id, client):
         }
         normalized = question.lower().replace("ё", "е")
         dimension = local.dimension or plan.dimension
-        if not grouping_mentions(normalized) and (TOTAL_INTENT.search(normalized) or dimension in TIME_DIMENSIONS):
+        if not plan.rank and not grouping_mentions(normalized) and (TOTAL_INTENT.search(normalized) or dimension in TIME_DIMENSIONS):
             dimension = None
-        plan = replace(plan, metric=local.metric, dimension=dimension, limit=local.limit or plan.limit, **dates)
+        if local.dimension or TOTAL_INTENT.search(normalized) or (dimension in local.filters and not plan.rank):
+            return replace(local, **dates), "gigachat", None
+        plan = replace(plan, metric=local.metric, dimension=dimension, limit=local.limit,
+                       rank=plan.rank if dimension else "", secondary="", more=(), **dates)
     if not isinstance(plan, dict):
-        plan = replace(plan, filters=requested_filters(question))
+        # A provider may resolve an unfamiliar metric synonym. Re-apply local
+        # time parsing so that no sub-day question can become a 90-day report.
+        if isinstance(local, dict) and WINDOW_WORDS.search(question.lower()):
+            precise = interpret(question, latest, plan.metric)
+            if isinstance(precise, dict):
+                return precise, "local", None
+            return precise, "gigachat", None
+        text = question.lower()
+        money_filter = bool(re.search(r"(?:свыше|дороже|более|от|до|сумм\w*)\s+\d+", text))
+        plan = replace(plan, filters=requested_filters(question),
+                       days=plan.days if re.search(r"будн|выходн|рабоч\w* дн", text) else "",
+                       min_amount=plan.min_amount if money_filter else 0,
+                       max_amount=plan.max_amount if money_filter else 0)
     return plan, "gigachat", None
 
 
 def report_for(question, plan, latest, parser, notice=None, *, detailed=False, explicit=None, client=None, saved=None):
     if isinstance(plan, dict):
         return dict(plan, question=question, parser=parser, parser_notice=notice)
+    timed = bool(plan.window or plan.dimension in STEPS)
+    if timed and not DEMO:
+        with connect() as connection:
+            has_time = connection.execute("""SELECT 1 FROM information_schema.columns
+                WHERE table_schema='analytics' AND table_name='sales' AND column_name='sold_at'
+                AND data_type='timestamp with time zone'""").fetchone()
+        if not has_time:
+            return dict(clarification("В источнике нет времени оплаты sold_at. Доступны отчёты по дням.",
+                                      reason="data"), question=question)
+    if plan.rank:
+        with connect() as connection:
+            earliest = connection.execute(f"SELECT min(sale_date) FROM {SALES}").fetchone()[0]
+        try:
+            plan = complete_periods(plan, earliest, latest, moscow_now())
+        except ValueError as exc:
+            return dict(clarification(str(exc), reason="period"), question=question)
+    if plan.dimension in STEPS and not plan.rank:
+        first, last = plan.window or day_bounds(plan.start, plan.end)
+        if (last - first) / STEPS[plan.dimension] > 2200:
+            return dict(clarification("Слишком много точек. Сократи интервал или выбери более крупную разбивку.",
+                                      reason="period"), question=question)
     try:
         reference = comparison_period(plan, latest, explicit)
         if reference == (plan.start, plan.end):
@@ -146,10 +192,23 @@ def report_for(question, plan, latest, parser, notice=None, *, detailed=False, e
     comparison_sql, comparison_params = diagnostic_query(plan, reference)
     with connect() as connection:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        rows = connection.execute(sql, params).fetchall()
-        totals = connection.execute(comparison_sql, comparison_params).fetchall()
+        rows = connection.execute(sql, params).fetchmany(2501)
+        if len(rows) > 2500:
+            return dict(clarification("Более 2500 строк. Выбери меньший период или меньше группировок.",
+                                      reason="dimension"), question=question)
+        totals = None if plan.rank else connection.execute(comparison_sql, comparison_params).fetchall()
+        if timed:
+            fresh = connection.execute(f"SELECT MAX(sold_at) FROM {SALES}").fetchone()[0]
+    rows = fill_demo_gaps(plan, rows, moscow_now())
     report = dict(make_answer(plan, latest, rows, sql, params), question=question, metric_id=plan.metric,
                   parser=parser, parser_notice=notice, plan=ReportIntent.from_plan(plan))
+    if timed and fresh:
+        report["explain"]["freshness"] = stamp(fresh) + " МСК"
+        if plan.window and not DEMO and fresh < plan.window[0]:
+            report.update(value=None, text="За выбранное время записей нет. Последняя продажа — " + stamp(fresh) + " МСК.")
+    if plan.rank:
+        report["explain"]["whole_periods"] = plan.dimension in {"day", "week", "month"}
+        return report
     summary = verified_analysis(plan, reference, totals)
     if any(fact["metric"] == "orders" and fact["current"] for fact in summary["facts"]):
         report["overview"] = {key: summary[key] for key in ("facts", "previous_period", "comparable")}
@@ -175,7 +234,20 @@ def ask(body: Question):
     if body.previous_plan and body.mode != "chat" and not metric_id and not body.previous_plan.issue:
         latest = data_date()
         previous = body.previous_plan.to_plan(latest)
-        if EXPLAIN_EDIT.fullmatch(question.lower().replace("ё", "е")):
+        edit = question.lower().replace("ё", "е")
+        explain = EXPLAIN_EDIT.fullmatch(edit) or re.fullmatch(r"(?:а )?почему именно (?:она|он|эта неделя|этот месяц|этот день)[?!.]*", edit)
+        if previous.rank and (explain or re.fullmatch(r"(?:а )?(?:по дням|разбери лидера|покажи по дням)[?!.]*", edit)):
+            ranking = report_for(question, previous, latest, "local")
+            targets = (ranking.get("chart") or {}).get("targets", [])
+            if not targets or not targets[0]:
+                return ranking
+            updated = body.previous_plan.model_dump()
+            updated.update(targets[0])
+            updated.update(rank="", limit=0, secondary="", dimension="day" if previous.dimension in {"week","month"} else "category")
+            previous = ReportIntent.model_validate(updated).to_plan(latest)
+            if not explain:
+                return report_for(report_title(previous), previous, latest, "local")
+        if explain:
             title = f"{question} · {report_title(previous)}"
             return report_for(title, previous, latest, "local", detailed=True,
                               client=None if body.prefer_local else load_client())

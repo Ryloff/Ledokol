@@ -12,6 +12,16 @@ test('only unambiguous supported scenarios activate the calculator', () => {
 
 const base = { revenue: 10000, cost: 7000, orders: 100 }
 
+test('CSV includes every requested measure alongside its group', () => {
+  const csv = reportCsv({
+    chart: { dimension: 'Регион', labels: ['Казань'], values: [1800] },
+    metric: 'Выручка', unit: '₽', columns: [{ metric: 'Средний чек', unit: '₽', values: [900] }],
+    explain: { period: 'Ноябрь', filters: '' },
+  })
+  assert.ok(csv.includes('"Средний чек, ₽"'))
+  assert.ok(csv.includes('"Казань";1800;900;'))
+})
+
 test('reset preserves the baseline', () => {
   assert.deepEqual(simulate(base, 0, 0, 0), {
     count: 100, revenue: 10000, profit: 3000, delta: 0, margin: 30, required: 100,

@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from bi import metric_mentions
+from bi import metric_mentions, ranking
 from diagnosis import analysis_questions
 from giga import GigaChatBudgetError, GigaChatError
 
@@ -18,7 +18,7 @@ REPORT_SIGNAL = re.compile(
     r"\b(?:покаж\w*|вывед\w*|посчитай|отчет|график|сколько|сравни\w*|динамик\w*|"
     r"за\s+|по\s+(?:регионам|городам|категориям|менеджерам|месяцам))"
 )
-BUSINESS = re.compile(r"\b(?:продаж|марж|прибыл|заказ|выручк|чек|товар|оборот|конверс|возврат|платеж)")
+BUSINESS = re.compile(r"\b(?:продаж|продал|продан|марж|прибыл|заказ|выручк|чек|товар|оборот|конверс|возврат|платеж|сбыт|реализова)")
 FINANCE = re.compile(r"\b(?:себестоим|cogs|ebitda|roi|ндс|налог|денежн\w+\s+поток|ликвидност|бюджет|план[ -]факт)")
 
 
@@ -38,10 +38,16 @@ def use_chat(question, mode, metric_id=None):
     if re.search(r"\b(?:если|допустим|предположим)\b", normalized) and re.search(r"\d", normalized):
         return True
     has_business_topic = BUSINESS.search(normalized) or FINANCE.search(normalized)
+    if ranking(normalized)[0] and (has_business_topic or re.search(r"\b(?:продал|заработал|менеджер|категор|денег|бизнес)", normalized)):
+        return False
+    if has_business_topic and re.search(r"\b(?:како|кака|каки|где|когда|скольк|кто|у кого|у нас|вчера|сегодня|последн)", normalized):
+        return False
     if has_business_topic and analysis_questions(normalized):
         return False
     if CREATIVE.search(normalized) and not re.search(r"\b(?:отчет|график)\b", normalized):
         return True
+    if re.search(r"\b(?:наша компания|у нас|наш бизнес|наши магазины)\b", normalized) and REPORT_SIGNAL.search(normalized):
+        return False
     if metric_mentions(normalized):
         return False
     if has_business_topic:

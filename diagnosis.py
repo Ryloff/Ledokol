@@ -1,10 +1,11 @@
 import re
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from bi import DIMENSIONS, METRICS, MONTHS, format_amount, period
 from giga import Advice, GigaChatError
+from time_windows import SALES, time_label
 
 ANALYSIS_QUESTION = re.compile(
     r"\b(?:почему|из-за чего|что повлияло|проанализируй|сравни\b|сравнить\b|"
@@ -50,6 +51,11 @@ def move_month(day, delta):
 
 
 def comparison_period(plan, latest, explicit):
+    if plan.window:
+        start, end = plan.window
+        if explicit and not re.fullmatch(r"(?:предыдущ\w*|прошл\w*) (?:час\w*|период\w*|интервал\w*)[?.!]*", explicit):
+            raise ValueError("Для почасового сравнения выбери предыдущий период той же длины.")
+        return start - (end - start), start
     if explicit:
         if plan.assumed_period:
             raise ValueError("Укажи отчётный период перед словами «по сравнению с».")
@@ -69,28 +75,29 @@ def comparison_period(plan, latest, explicit):
 
 
 def diagnostic_query(plan, reference):
-    params = [plan.start, plan.end, *reference]
-    conditions = ["sales.sale_date BETWEEN periods.start_date AND periods.end_date"]
-    for column in DIMENSION_MASKS:
-        if values := plan.filters.get(column):
-            conditions.append(f"sales.{column} = ANY(%s)")
-            params.append(values)
+    params = [*plan.bounds(), *reference]
+    kind = "timestamptz" if plan.window else "date"
+    conditions = ["sales.sold_at >= periods.start_date AND sales.sold_at < periods.end_date"
+                  if plan.window else "sales.sale_date BETWEEN periods.start_date AND periods.end_date"]
+    conditions.extend(plan.conditions(params, "sales."))
     conditions_sql = " AND ".join(conditions)
     query = f"""
         WITH periods(side, start_date, end_date) AS (
-            VALUES ('current', %s::date, %s::date), ('previous', %s::date, %s::date)
+            VALUES ('current', %s::{kind}, %s::{kind}), ('previous', %s::{kind}, %s::{kind})
         )
         SELECT periods.side, GROUPING(region, category, manager),
                COALESCE(region, category, manager) AS label,
                SUM(amount), COUNT(DISTINCT order_id), SUM(qty), SUM(cost)
         FROM periods
-        JOIN analytics.sales AS sales ON {conditions_sql}
+        JOIN {SALES} AS sales ON {conditions_sql}
         GROUP BY periods.side, GROUPING SETS ((), (region), (category), (manager))
     """
     return query, params
 
 
 def range_label(start, end):
+    if isinstance(start, datetime):
+        return time_label(start, end)
     return f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
 
 
@@ -147,7 +154,7 @@ def verified_analysis(plan, reference, rows):
                             key=lambda item: (-abs(item["delta"]), item["label"]))
             if ranked:
                 groups.append(dict(dimension=DIMENSIONS[dimension][2], values=ranked[:3]))
-    return dict(current_period=range_label(plan.start, plan.end), previous_period=range_label(*reference),
+    return dict(current_period=plan.interval_label(), previous_period=range_label(*reference),
                 comparable=comparable, facts=facts, factors=factors, groups=groups,
                 focus_metric=METRICS[plan.metric][0], filters=plan.filters)
 
@@ -207,13 +214,13 @@ def add_analysis(report, plan, reference, rows, client=None, saved_advice=None, 
         return report
     analysis["summary"] = explain_revenue(analysis["factors"])
 
-    fact = next(fact for fact in analysis["facts"] if fact["metric"] == plan.metric)
+    fact = next((fact for fact in analysis["facts"] if fact["metric"] == plan.metric), analysis["facts"][0])
     direction = "вырос" if fact["delta"] > 0 else "снизился" if fact["delta"] < 0 else "не изменился"
     report["text"] = f"Показатель «{fact['label']}» {direction}."
     if fact["delta"]:
         unit = "п. п." if fact["unit"] == "%" else fact["unit"]
         report["text"] += f" Разница — {format_amount(abs(fact['delta']), unit)}".rstrip(".") + "."
-    if not report["chart"]:
+    if not report["chart"] and fact["metric"] == plan.metric and not plan.more:
         report["chart"] = dict(kind="bar", labels=["Базовый период", "Отчётный период"],
                                values=[fact["previous"], fact["current"]], dimension="Период")
     if saved_advice:

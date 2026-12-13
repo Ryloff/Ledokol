@@ -113,6 +113,8 @@ def start_database():
         """).rowcount
         connection.execute("GRANT USAGE ON SCHEMA analytics, workspace TO bi_app")
         connection.execute("GRANT SELECT ON analytics.sales TO bi_app")
+        connection.execute(Path(__file__).with_name("demo_feed.sql").read_text(encoding="utf-8"))
+        connection.execute("GRANT SELECT ON analytics.sales_feed TO bi_app")
         connection.execute("GRANT SELECT, INSERT ON workspace.reports TO bi_app")
         connection.execute("GRANT SELECT, INSERT, UPDATE ON workspace.gigachat_budget TO bi_app")
         connection.execute("GRANT USAGE ON SEQUENCE workspace.reports_id_seq TO bi_app")

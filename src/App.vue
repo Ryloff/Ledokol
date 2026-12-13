@@ -8,9 +8,11 @@ import { downloadReport, scenarioFromText } from './reportTools'
 const ChatAnswer = defineAsyncComponent(() => import('./ChatAnswer.vue'))
 const samples = [
   { question: 'Выручка по регионам за ноябрь 2026', mode: 'report' },
+  { question: 'Какая неделя была самая прибыльная?', mode: 'auto' },
+  { question: 'Выручка за последний час по МСК', mode: 'auto' },
+  { question: 'Заказы по часам за последние сутки', mode: 'auto' },
   { question: 'Сравни выручку за октябрь и ноябрь', mode: 'report' },
-  { question: 'Средний чек за последние 3 дня', mode: 'report' },
-  { question: 'Валовая прибыль по неделям за ноябрь', mode: 'report' },
+  { question: 'Выручка и средний чек по городам за ноябрь', mode: 'auto' },
   { question: 'Как увеличить продажи?', mode: 'report' },
   { question: 'Объясни средний чек на примере', mode: 'chat' },
 ]
@@ -64,6 +66,10 @@ function selectResult(entry) {
 async function explore(changes, detailed = false) {
   if (busy.value || !result.value?.plan) return
   const plan = { ...result.value.plan, ...changes }
+  if ('dimension' in changes || changes.limit === 0) plan.rank = ''
+  if ('dimension' in changes) plan.secondary = ''
+  if ('metric_id' in changes) plan.more = []
+  if ('start' in changes && !changes.from_time) plan.from_time = plan.until_time = ''
   busy.value = true
   error.value = ''
   try {
@@ -216,7 +222,7 @@ onMounted(async () => {
           <h1>{{ section === 'analysis' ? 'Анализ продаж' : 'Сохранённые отчёты' }}</h1>
           <p v-if="section === 'analysis'">Задай вопрос о продажах, сравни периоды или проверь идею в калькуляторе «Что если».</p>
         </div>
-        <span class="mode">Демо · тестовые данные</span>
+        <span class="mode">{{ status?.demo === false ? 'PostgreSQL' : 'Демо · тестовые данные' }} · МСК</span>
       </header>
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -284,6 +290,8 @@ onMounted(async () => {
                 <h2>{{ result.metric }}</h2>
               </div>
               <div class="report-actions">
+                <button v-if="periods.timed && !selected.id && !selected.question.includes(' · ')" type="button" class="outline"
+                  @click="ask(selected.question, result.columns?.length ? null : selected.metricId, null, true, 'report')">↻ Обновить</button>
                 <button v-if="result.chart?.labels.length || result.value != null" type="button" class="outline"
                   aria-label="Скачать отчёт в CSV" @click="downloadReport(result)">↓ CSV</button>
                 <button type="button" class="outline" :disabled="saving || !!selected.id" @click="save">
@@ -310,11 +318,17 @@ onMounted(async () => {
               <dt>Период</dt>
               <dd>
                 {{ periods.period }}
-                <small v-if="periods.assumed_period">Выбран по умолчанию</small>
+                <small v-if="periods.assumed_period">{{ result.plan?.rank ? 'Вся доступная история' : 'Выбран по умолчанию' }}</small>
+                <small v-if="periods.whole_periods">В рейтинг входят только полные периоды с заказами.</small>
+                <small v-if="result.plan?.from_time">Московское время. Начало включено, конец исключён.</small>
                 <small v-if="periods.coverage">{{ periods.coverage }}</small>
               </dd>
               <dt>Фильтры</dt><dd>{{ periods.filters }}</dd>
               <dt>Источник</dt><dd>{{ periods.source }}</dd>
+              <template v-if="periods.demo && (periods.timed || result.plan?.end > '2026-12-10')">
+                <dt>Демонстрационные данные</dt>
+                <dd>Время заказов смоделировано. С 11.12.2026 PostgreSQL добавляет в выборку демозаказ каждые 5 минут.</dd>
+              </template>
               <dt>Данные по</dt><dd>{{ periods.freshness }}</dd>
               <template v-if="result.parser">
                 <dt>Разбор вопроса</dt><dd>{{ result.parser === 'gigachat' ? 'GigaChat' : 'Локальные правила' }}</dd>

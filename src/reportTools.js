@@ -34,7 +34,7 @@ function cell(value) {
   return '"' + text.replaceAll('"', '""') + '"'
 }
 
-export function reportCsv({ chart, metric, unit, value, explain, analysis }) {
+export function reportCsv({ chart, metric, unit, value, explain, analysis, columns = [] }) {
   const rows = [[chart?.dimension ?? 'Период', metric + ', ' + unit, 'Период отчёта', 'Фильтры', 'Полнота периода']]
   if (chart) {
     chart.labels.forEach((label, index) => {
@@ -45,6 +45,7 @@ export function reportCsv({ chart, metric, unit, value, explain, analysis }) {
   } else {
     rows.push([explain.period, value, explain.period, explain.filters, explain.coverage])
   }
+  rows.forEach((row, i) => row.splice(2, 0, ...columns.map(col => i ? col.values[i - 1] : col.metric + ', ' + col.unit)))
   return '\uFEFF' + rows.map(row => row.map(cell).join(';')).join('\r\n')
 }
 

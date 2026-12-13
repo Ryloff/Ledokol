@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 
 from bi import (DIMENSIONS, FILTERS, METRICS, MONTHS, clarification, grouping_mentions,
-                metric_mentions, period, requested_filters)
+                interpret, metric_mentions, period, requested_filters)
 
 MONTH_NAME = rf"(?:{'|'.join(MONTHS)}|май|мае)\w*"
 DATE_EDIT = re.compile(
@@ -24,7 +24,7 @@ def report_title(plan):
     if plan.dimension:
         parts.append(DIMENSIONS[plan.dimension][2] + (f" · топ-{plan.limit}" if plan.limit else ""))
     parts.extend(", ".join(values) for values in plan.filters.values())
-    parts.append(f"{plan.start:%d.%m.%Y} – {plan.end:%d.%m.%Y}")
+    parts.append(plan.interval_label())
     return " · ".join(parts)
 
 
@@ -32,19 +32,34 @@ def follow_up(question, previous, latest):
     """Only inherit filters when the entire utterance is an edit."""
     text = question.lower().replace("ё", "е").strip(" ?.!")
     tail = re.sub(r"^(?:а |и )?(?:теперь |еще )?(?:покажи |давай )?", "", text)
+    if previous.rank:
+        if re.fullmatch(r"(?:самая |самый |самое )?(?:худш\w*|слаб\w*|наименее прибыльн\w*)", tail):
+            return replace(previous, rank="asc")
+        if re.fullmatch(r"(?:самая |самый |самое )?(?:лучш\w*|прибыльн\w*)", tail):
+            return replace(previous, rank="desc")
+    if tail in {"по часам", "почасово", "по минутам", "каждые 15 минут"}:
+        return replace(previous, dimension=grouping_mentions(tail)[0], limit=None, rank="", secondary="")
+    if re.fullmatch(r"за (?:последн\w* |прошл\w* |текущ\w* )?(?:\d+ )?(?:час\w*|минут\w*|полчаса|сутки|день|дня|дней)(?: по мск)?", tail):
+        changed = interpret(tail, latest, previous.metric)
+        if isinstance(changed, dict):
+            return changed
+        return replace(changed, filters=previous.filters, dimension=previous.dimension)
     if tail in {"без фильтров", "убери фильтры", "все данные"}:
-        return replace(previous, filters={})
+        return replace(previous, filters={}, min_amount=0, max_amount=0, days="")
     if tail in {"итого", "всего", "общий итог", "одной цифрой", "без разбивки", "без группировки"}:
-        return replace(previous, dimension=None, limit=None)
+        return replace(previous, dimension=None, limit=None, rank="", secondary="")
     if GROUP_EDIT.fullmatch(tail):
-        return replace(previous, dimension=grouping_mentions(tail)[0], limit=None)
+        return replace(previous, dimension=grouping_mentions(tail)[0], limit=None, rank="", secondary="")
     filters = requested_filters(tail)
     if len(filters) == 1:
         column, values = next(iter(filters.items()))
         if len(values) == 1:
             stem = FILTERS[column][values[0]]
             if re.fullmatch(rf"(?:(?:в|во|по|для|только|только в) )?(?:санкт[- ])?(?:{stem})\w*", tail):
-                return replace(previous, filters={**previous.filters, column: values}, limit=None,
+                return replace(previous, filters={**previous.filters, column: values},
+                               secondary="" if column in {previous.dimension, previous.secondary} else previous.secondary,
+                               limit=None if previous.dimension == column else previous.limit,
+                               rank="" if previous.dimension == column else previous.rank,
                                dimension=None if previous.dimension == column else previous.dimension)
     if DATE_EDIT.fullmatch(tail):
         if not re.search(r"\b20\d{2}\b", tail) and re.search(MONTH_NAME, tail):
@@ -56,7 +71,7 @@ def follow_up(question, previous, latest):
         if not assumed:
             clipped = start <= latest < end
             return replace(previous, start=start, end=latest if clipped else end, assumed_period=False,
-                           requested_end=end if clipped else None)
+                           requested_end=end if clipped else None, window=None)
     if tail != text and METRIC_EDIT.fullmatch(tail):
-        return replace(previous, metric=metric_mentions(tail)[0])
+        return replace(previous, metric=metric_mentions(tail)[0], more=())
     return None
