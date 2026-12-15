@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 MSK = ZoneInfo("Europe/Moscow")
 DEMO = not os.environ.get("BI_DATABASE_URL")
 SALES = "analytics.sales_feed" if DEMO else "analytics.sales"
+QUARTER_HOUR = r"\b(?:каждые|по|с шагом(?: в)?)\s+15\s+мин(?:ут\w*)?\b"
 WINDOW_WORDS = re.compile(r"\b(?:час(?:а|ов|у)?|минут\w*|мин|полчаса|сутки|почасов\w*|поминут\w*)\b|\d:\d\d")
 ZONE = re.compile(r"\b(?:по\s+(?:мск|москве|московскому времени)|мск|msk|московск\w+ времен\w*)\b")
 COUNT = {"один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4,
@@ -40,8 +41,9 @@ def parse_window(text, calendar, now=None):
     now = (now or moscow_now()).astimezone(MSK)
     if re.search(r"\b(?:utc|gmt|екб|по местному времени)\b", text):
         raise ValueError("Укажи время по Москве (МСК, UTC+3).")
+    text = re.sub(QUARTER_HOUR, "", text)
     text = ZONE.sub("", text).strip(" .?!")
-    text = re.sub(r"\b(?:по\s+часам|по\s+минутам|почасов\w*|поминут\w*|каждые\s+15\s+минут)\b", "", text)
+    text = re.sub(r"\b(?:по\s+часам|по\s+минутам|почасов\w*|поминут\w*)\b", "", text)
     if not WINDOW_WORDS.search(text) and not re.search(r"\bс\s+\d{1,2}\s+(?:до|по)\s+\d{1,2}(?:\s+(?:сегодня|вчера|позавчера))?\s*$", text):
         return None
     clock = CLOCK.search(text)

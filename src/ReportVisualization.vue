@@ -13,7 +13,7 @@ const leader = computed(() => props.report.chart?.leader)
 function drill(index) {
   const target = props.report.chart?.targets?.[index]
   if (!target) return
-  const next = { hour: 'quarter_hour', quarter_hour: 'minute', minute: 'category', month: 'day', week: 'day', day: 'category', category: 'region', region: 'category', manager: 'category' }
+  const next = { hour: 'quarter_hour', quarter_hour: 'minute', minute: 'category', quarter: 'month', month: 'day', week: 'day', day: 'category', category: 'region', region: 'category', manager: 'category' }
   emit('explore', { ...target, dimension: next[props.report.plan.dimension], limit: 0 })
 }
 
@@ -25,8 +25,8 @@ const rows = computed(() => {
 })
 const multiple = computed(() => rows.value.length > 1)
 const timeline = computed(() => props.report.chart?.kind === 'line')
-const timeLabels = { Месяц: 'Данные по месяцам', Неделя: 'Данные по неделям', Дата: 'Данные по дням' }
-const partialLabel = computed(() => ({ Месяц: 'Неполный месяц', Неделя: 'Неполная неделя' })[props.report.chart?.dimension] ?? 'Часть интервала')
+const timeLabels = { Квартал: 'Данные по кварталам', Месяц: 'Данные по месяцам', Неделя: 'Данные по неделям', Дата: 'Данные по дням' }
+const partialLabel = computed(() => ({ Квартал: 'Неполный квартал', Месяц: 'Неполный месяц', Неделя: 'Неполная неделя' })[props.report.chart?.dimension] ?? 'Часть интервала')
 const hasPartial = computed(() => rows.value.some((row) => row.partial))
 const tableVisible = computed(() => tableOverride.value ?? Boolean(timeline.value || leader.value || props.report.columns?.length || rows.value.length > 12))
 const indicator = computed(() => {

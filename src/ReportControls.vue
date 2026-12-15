@@ -8,7 +8,7 @@ const start = ref(plan.start)
 const end = ref(plan.end)
 const dimensions = [
   ['', 'Итог'], ...(plan.from_time ? [['minute', 'Минуты'], ['quarter_hour', '15 мин']] : []),
-  ['hour', 'Часы'], ['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы'],
+  ['hour', 'Часы'], ['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы'], ['quarter', 'Кварталы'],
   ['region', 'Регионы'], ['category', 'Категории'], ['manager', 'Менеджеры'],
 ]
 const money = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })

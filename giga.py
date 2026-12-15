@@ -147,6 +147,10 @@ class GigaChatError(Exception):
     pass
 
 
+class RateLimited(GigaChatError):
+    """HTTP 429 explicitly rejected the request before generation."""
+
+
 class GigaChatBudgetError(GigaChatError):
     pass
 
@@ -184,7 +188,7 @@ class GigaChat:
             if code in (401, 403):
                 raise GigaChatError("GigaChat отклонил авторизацию. Проверь ключ и Scope.") from None
             if code == 429:
-                raise GigaChatError("GigaChat ограничил число запросов или исчерпал квоту.") from None
+                raise RateLimited("GigaChat ограничил число запросов или исчерпал квоту.") from None
             raise GigaChatError(f"GigaChat вернул HTTP {code}.") from None
         except (URLError, OSError) as error:
             reason = error.reason if isinstance(error, URLError) else error
@@ -338,10 +342,15 @@ class GigaChat:
         except GigaChatError:
             self.budget.settle(reservation, 0)
             raise
-        response = self._post(CHAT_URL, {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-        }, json.dumps(payload, ensure_ascii=False).encode())
+        try:
+            response = self._post(CHAT_URL, {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            }, json.dumps(payload, ensure_ascii=False).encode())
+        except RateLimited:
+            # A timeout or missing usage is ambiguous and must keep its reservation.
+            self.budget.settle(reservation, 0)
+            raise
         usage = response.get("usage") if isinstance(response, dict) else None
         used = usage.get("total_tokens") if isinstance(usage, dict) else None
         if type(used) is int and used >= 0:

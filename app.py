@@ -10,7 +10,7 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
-from bi import (EXTRA_METRICS, METRICS, STEPS, TIME_DIMENSIONS, TOTAL_INTENT, catalog, clarification, complete_periods, grouping_mentions,
+from bi import (CALENDAR_DIMENSIONS, EXTRA_METRICS, METRICS, STEPS, TIME_DIMENSIONS, TOTAL_INTENT, catalog, clarification, complete_periods, grouping_mentions,
                 fill_demo_gaps, interpret, make_answer, metric_mentions, query_for, requested_filters)
 from chat import ChatTurn, Mode, chat_answer, use_chat
 from database import ROOT, connect, latest_sale
@@ -110,15 +110,16 @@ def question_with_context(body):
 
 def resolve_plan(question, latest, metric_id, client):
     local = interpret(question, latest, metric_id)
+    if isinstance(local, dict) and local["reason"] == "metric" and re.search(
+            r"\b(?:продаж|продал|продан|реализова)", question.lower()):
+        return local, "local", None
     if not client or (not isinstance(local, dict) and (
-        local.window or local.rank or local.dimension in STEPS or local.days or local.secondary
+        (not local.assumed_period and re.search(r"\b20\d{2}\b|с начала|полугод|квартал", question.lower()))
+        or local.window or local.rank or local.dimension in STEPS or local.days or local.secondary
         or local.more or local.metric in EXTRA_METRICS or local.min_amount or local.max_amount
     )):
         return local, "local", None
     if isinstance(local, dict) and (local["reason"] in {"period", "dimension", "data"}
-                                   or (not metric_id and not metric_mentions(question)
-                                       and re.search(r"\b(?:продал|продаж|продан)", question.lower())
-                                       and WINDOW_WORDS.search(question.lower()))
                                    or (not metric_id and len(metric_mentions(question)) > 1)):
         return local, "local", None
     try:
@@ -207,7 +208,7 @@ def report_for(question, plan, latest, parser, notice=None, *, detailed=False, e
         if plan.window and not DEMO and fresh < plan.window[0]:
             report.update(value=None, text="За выбранное время записей нет. Последняя продажа — " + stamp(fresh) + " МСК.")
     if plan.rank:
-        report["explain"]["whole_periods"] = plan.dimension in {"day", "week", "month"}
+        report["explain"]["whole_periods"] = plan.dimension in CALENDAR_DIMENSIONS
         return report
     summary = verified_analysis(plan, reference, totals)
     if any(fact["metric"] == "orders" and fact["current"] for fact in summary["facts"]):
@@ -243,7 +244,7 @@ def ask(body: Question):
                 return ranking
             updated = body.previous_plan.model_dump()
             updated.update(targets[0])
-            updated.update(rank="", limit=0, secondary="", dimension="day" if previous.dimension in {"week","month"} else "category")
+            updated.update(rank="", limit=0, secondary="", dimension={"week":"day", "month":"day", "quarter":"month"}.get(previous.dimension, "category"))
             previous = ReportIntent.model_validate(updated).to_plan(latest)
             if not explain:
                 return report_for(report_title(previous), previous, latest, "local")
