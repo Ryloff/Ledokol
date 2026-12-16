@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { tableRows } from './reportTools'
 import ReportChart from './ReportChart.vue'
 const emit = defineEmits(['explore'])
 
@@ -20,7 +21,7 @@ function drill(index) {
 const rows = computed(() => {
   const chart = props.report.chart
   return chart ? chart.labels.map((label, index) => ({
-    label, value: chart.values[index], partial: chart.partial?.[index] ?? false,
+    index, label, value: chart.values[index], partial: chart.partial?.[index] ?? false,
   })) : []
 })
 const multiple = computed(() => rows.value.length > 1)
@@ -35,7 +36,27 @@ const indicator = computed(() => {
   return null
 })
 
-watch(() => props.report, () => { tableOverride.value = null })
+const search = ref('')
+const sortKey = ref(null)
+const direction = ref(1)
+const measure = ref(0)
+const metrics = computed(() => [props.report, ...(props.report.columns ?? [])])
+const graph = computed(() => measure.value ? { ...props.report.chart, values: metrics.value[measure.value].values } : props.report.chart)
+const visibleRows = computed(() => tableRows(rows.value, props.report.columns, search.value, sortKey.value, direction.value))
+const headings = computed(() => [props.report.chart.dimension, ...metrics.value.map(m => m.metric + ', ' + m.unit)])
+function resetTable() {
+  search.value = ''
+  sortKey.value = null
+}
+function sortBy(key) {
+  direction.value = sortKey.value === key ? -direction.value : key === -1 ? 1 : -1
+  sortKey.value = key
+}
+watch(() => props.report, () => {
+  tableOverride.value = null
+  measure.value = 0
+  resetTable()
+})
 
 function toggleTable() {
   tableOverride.value = !tableVisible.value
@@ -59,7 +80,7 @@ function toggleTable() {
       {{ indicator.label }}
     </p>
     <output class="metric-result-value" :aria-label="report.metric">
-      <span>{{ number.format(indicator.value) }}</span>
+      <span>{{ indicator.value == null ? '—' : number.format(indicator.value) }}</span>
       <span class="metric-result-unit">{{ report.unit }}</span>
     </output>
     <p v-for="col in report.columns" :key="col.metric">{{ col.metric }} · {{ col.values[0] == null ? '—' : number.format(col.values[0]) + ' ' + col.unit }}</p>
@@ -69,7 +90,13 @@ function toggleTable() {
   </div>
 
   <template v-else-if="multiple">
-    <ReportChart v-if="timeline || rows.length <= 12" :chart="report.chart" :unit="report.unit" @drill="drill" />
+    <template v-if="timeline || rows.length <= 12">
+      <div v-if="metrics.length > 1" class="samples" role="group" aria-label="Показатель графика">
+        <button v-for="(metric, i) in metrics" :key="i" type="button" :aria-pressed="measure === i"
+          @click="measure = i">{{ metric.metric }}, {{ metric.unit }}</button>
+      </div>
+      <ReportChart :chart="graph" :unit="metrics[measure].unit" @drill="drill" />
+    </template>
     <p v-if="report.chart.targets?.some(Boolean)" class="report-period-note">
       {{ !timeline && rows.length > 12 ? 'Выбери строку для детализации.' : 'Нажми на график или строку таблицы, чтобы открыть подробности.' }}
     </p>
@@ -79,25 +106,35 @@ function toggleTable() {
     <div class="report-table-block">
       <button type="button" class="text-button" :aria-expanded="tableVisible"
         @click="toggleTable">{{ tableVisible ? 'Свернуть таблицу' : 'Показать таблицу' }}</button>
+      <div v-if="tableVisible" class="table-tools">
+        <input v-model="search" class="lookup" type="search" placeholder="Поиск по названию или дате" aria-label="Поиск по названию или дате">
+        <span role="status">{{ visibleRows.length }} из {{ rows.length }}</span>
+        <button v-if="search || sortKey !== null" type="button" class="text-button" @click="resetTable">Сбросить</button>
+      </div>
+      <p v-if="tableVisible && (search || sortKey !== null)" class="report-period-note">Поиск и порядок строк действуют только в таблице. В CSV попадёт весь отчёт.</p>
       <div v-if="tableVisible" class="report-table" role="region"
         :aria-label="timeLabels[report.chart.dimension] ?? 'Данные отчёта'" :tabindex="rows.length > 8 ? 0 : undefined">
         <table>
           <thead>
             <tr>
-              <th scope="col">{{ report.chart.dimension }}</th>
-              <th scope="col">{{ report.metric }}, {{ report.unit }}</th>
-              <th v-for="col in report.columns" :key="col.metric" scope="col">{{ col.metric }}, {{ col.unit }}</th>
+              <th v-for="(title, i) in headings" :key="i" scope="col"
+                :aria-sort="sortKey !== i - 1 ? 'none' : direction > 0 ? 'ascending' : 'descending'">
+                <button type="button" class="sort" @click="sortBy(i - 1)">{{ title }}
+                  <span aria-hidden="true">{{ sortKey !== i - 1 ? '↕' : direction > 0 ? '↑' : '↓' }}</span>
+                </button>
+              </th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(row, index) in rows" :key="index">
+            <tr v-if="!visibleRows.length"><td :colspan="headings.length">Ничего не найдено</td></tr>
+            <tr v-for="row in visibleRows" :key="row.index">
               <th scope="row">
-                <button v-if="report.chart.targets?.[index]" class="text-button" type="button" @click="drill(index)">{{ row.label }} ↗</button>
+                <button v-if="report.chart.targets?.[row.index]" class="text-button" type="button" @click="drill(row.index)">{{ row.label }} ↗</button>
                 <template v-else>{{ row.label }}</template>
                 <small v-if="row.partial" class="partial-period">{{ partialLabel }}</small>
               </th>
-              <td>{{ number.format(row.value) }}</td>
-              <td v-for="col in report.columns" :key="col.metric">{{ col.values[index] == null ? '—' : number.format(col.values[index]) }}</td>
+              <td>{{ row.value == null ? '—' : number.format(row.value) }}</td>
+              <td v-for="col in report.columns" :key="col.metric">{{ col.values[row.index] == null ? '—' : number.format(col.values[row.index]) }}</td>
             </tr>
           </tbody>
         </table>
@@ -111,4 +148,8 @@ function toggleTable() {
 .leader strong { font-size: 19px; color: var(--green); }
 .leader button { justify-self: start; }
 .report-table td, .report-table thead th:not(:first-child) { text-align: right; }
+.sort { background: transparent; padding: 4px 0; border: 0; color: var(--green); text-align: inherit; }
+.table-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 8px 0; font-size: 13px; color: var(--muted); }
+.lookup { flex: 1 1 190px; }
+.samples button[aria-pressed=true] { background: var(--green); color: white; }
 </style>

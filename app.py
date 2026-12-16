@@ -1,8 +1,9 @@
 import re
+import os
 from dataclasses import replace
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -71,12 +72,22 @@ def health():
         latest = latest_sale(connection)
     client = load_client()
     return {"status": "ok", "database": "PostgreSQL", "latest_sale": latest, "demo": DEMO,
+            "metric_catalog": os.environ.get("BI_METRICS_SOURCE", "file"),
             "mode": "gigachat" if client else "local", "model": client.model if client else None}
 
 
 @app.get("/api/catalog")
 def metrics():
     return catalog()
+
+
+@app.get("/api/metrics/search")
+def metric_search(q: str = Query(min_length=1, max_length=500)):
+    from metric_catalog import search_metrics
+    try:
+        return {"candidates": search_metrics(q)}
+    except Exception:
+        raise HTTPException(503, "Векторный поиск метрик временно недоступен.") from None
 
 
 @app.get("/api/ai-budget")

@@ -179,3 +179,14 @@ td:last-child, th:last-child { text-align: right; }
   .primary { padding-inline: 9px; }
   .primary span { display: none; }
 }
+
+.lookup { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid #b9d1c9; border-radius: 8px; color: var(--ink); }
+.saved p { font-size: 13px; color: var(--muted); }
+.history button[aria-current] { background: #25423b; color: #fff; box-shadow: inset 3px 0 #8adbbb; }
+.sidebar-footer span.unknown { background: #eabe79; }
+@media (max-width: 610px) {
+  .history { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; padding: 4px; }
+  .history h2 { position: absolute; clip-path: inset(50%); }
+  .history button { flex: none; max-width: 78%; background: #1b3532; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result-grid, .saved { grid-template-columns: minmax(0, 1fr); }
+}

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bi import DIMENSIONS, FILTERS, METRICS, Plan, clarification
 from database import LOCAL
+from metric_catalog import candidate_hints
 from time_windows import MSK, moscow_now, window_dates
 from quota import TokenBudgetUnavailable, TokenLimitReached, token_budget
 
@@ -249,6 +250,7 @@ class GigaChat:
             "dimensions": {key: value[2] for key, value in DIMENSIONS.items()},
             "filter_values": {key: list(values) for key, values in FILTERS.items()},
             "selected_metric": selected_metric, "question": question,
+            "metric_candidates": candidate_hints(question),
         }
         schema = ReportIntent.model_json_schema()
         for field in ("from_time", "until_time"):

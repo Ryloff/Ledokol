@@ -50,3 +50,22 @@ test('CSV preserves decimals, partial periods and quoted text without spreadshee
   assert.ok(csv.startsWith('\uFEFF'))
   assert.ok(csv.includes('"\u0027=1+2";27,87;"Ноябрь";"А;""Б""";"Неполный"'))
 })
+
+import { matchesQuery, tableRows } from '../src/reportTools.js'
+
+test('search accepts unordered Russian words and ё', () => {
+  assert.ok(matchesQuery('Отчёт по Москве', ' мос   отчет '))
+  assert.ok(!matchesQuery('Москва', 'Москва декабрь'))
+})
+const rows = ['Город 10', 'Город 2', 'Казань'].map((label, index) => ({ index, label, value: [20, 0, 10][index] }))
+const keys = (...args) => tableRows(rows, [{ values: [null, 8, 2] }], ...args).map(row => row.index)
+test('sorting and filtering keep drill indices and preserve source order', () => {
+  assert.deepEqual(keys('город', -1, 1), [1, 0])
+  assert.deepEqual(keys('', 0, -1), [0, 2, 1])
+  assert.deepEqual(keys('нет', 0, 1), [])
+  assert.deepEqual(keys('', null, 1), [0, 1, 2])
+})
+test('unavailable secondary values stay last in both directions', () => {
+  assert.deepEqual(keys('', 1, 1), [2, 1, 0])
+  assert.deepEqual(keys('', 1, -1), [1, 2, 0])
+})

@@ -1,0 +1,2 @@
+# Reviewed SQL expressions. Catalog entries cannot introduce executable SQL.
+ALLOWED_SQL = frozenset({'ROUND((percentile_cont(0.5) WITHIN GROUP (ORDER BY amount))::numeric, 2)', 'MIN(amount)', 'SUM(qty)', 'SUM(cost)', 'MAX(amount)', 'COUNT(DISTINCT order_id)', 'SUM(amount - cost)', 'ROUND(100 * SUM(amount - cost)::numeric / NULLIF(SUM(amount), 0), 2)', 'ROUND(SUM(amount)::numeric / NULLIF(COUNT(DISTINCT order_id), 0))', 'SUM(amount)'})

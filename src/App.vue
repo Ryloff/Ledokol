@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import ReportVisualization from './ReportVisualization.vue'
 import ReportControls from './ReportControls.vue'
 import ScenarioLab from './ScenarioLab.vue'
-import { downloadReport, scenarioFromText } from './reportTools'
+import { matchesQuery, downloadReport, scenarioFromText } from './reportTools'
 
 const ChatAnswer = defineAsyncComponent(() => import('./ChatAnswer.vue'))
 const samples = [
@@ -33,6 +33,30 @@ const error = ref('')
 const scenario = ref(null)
 const lab = ref(null)
 
+const metricSearch = ref('')
+const metricCandidates = ref([])
+const metricSearching = ref(false)
+const metricSearchDone = ref(false)
+async function findMetrics() {
+  if (!metricSearch.value.trim() || metricSearching.value) return
+  metricSearching.value = true
+  error.value = ''
+  metricSearchDone.value = false
+  try {
+    const data = await api('metrics/search?q=' + encodeURIComponent(metricSearch.value.trim()))
+    metricCandidates.value = data.candidates
+    metricSearchDone.value = true
+  } catch (problem) {
+    error.value = problem.message
+  } finally {
+    metricSearching.value = false
+  }
+}
+
+const savedSearch = ref('')
+const expanded = ref(false)
+const filteredReports = computed(() => reports.value.filter(({ question, answer }) =>
+  matchesQuery([question, answer.metric, answer.explain.period, answer.explain.filters].join(' '), savedSearch.value)))
 const result = computed(() => selected.value?.answer)
 const periods = computed(() => result.value?.explain)
 const analysis = computed(() => result.value?.analysis)
@@ -209,11 +233,15 @@ onMounted(async () => {
       </nav>
       <div v-if="history.length" class="history">
         <h2>Последние запросы</h2>
-        <button v-for="(entry, index) in history.slice(0, 6)" :key="index" type="button" @click="view(entry)">
+        <button v-for="(entry, index) in history.slice(0, expanded ? 20 : 6)" :key="index" type="button"
+          :disabled="busy" :aria-current="section === 'analysis' && selected?.answer === entry.answer ? 'true' : undefined" @click="view(entry)">
           {{ entry.question }}
         </button>
+        <button v-if="history.length > 6" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ expanded ? 'Свернуть' : 'Все запросы (' + history.length + ')' }}
+        </button>
       </div>
-      <p class="sidebar-footer"><span aria-hidden="true"></span>{{ status ? 'PostgreSQL подключён' : 'Локальная база' }}</p>
+      <p class="sidebar-footer"><span aria-hidden="true" :class="{ unknown: status?.status !== 'ok' }"></span>{{ status?.status === 'ok' ? 'PostgreSQL подключён' : 'Статус базы неизвестен' }}</p>
     </aside>
 
     <main>
@@ -406,6 +434,19 @@ onMounted(async () => {
 
         <section v-if="catalog.length" class="metrics" aria-label="Каталог метрик">
           <h2>Каталог метрик</h2>
+          <template v-if="status?.metric_catalog === 'postgres'">
+            <form class="input-row" @submit.prevent="findMetrics">
+              <input v-model="metricSearch" type="search" maxlength="500" aria-label="Поиск метрики по смыслу" placeholder="Например: средняя сумма покупки">
+              <button class="outline" type="submit" :disabled="metricSearching || !metricSearch.trim()">{{ metricSearching ? 'Ищу…' : 'Найти' }}</button>
+            </form>
+            <p v-if="metricSearchDone" class="question">Ближайшие показатели по смыслу. Выберите подходящий и уточните период в отчёте.</p>
+            <div v-if="metricSearchDone" class="metric-grid">
+              <button v-for="candidate in metricCandidates" :key="candidate.id" type="button" :disabled="busy"
+                @click="ask('Покажи показатель', candidate.id, null, true, 'report')">
+                <strong>{{ candidate.name }}</strong><span>{{ candidate.description }}</span>
+              </button>
+            </div>
+          </template>
           <div class="metric-grid">
             <button v-for="metric in catalog" :key="metric.id" type="button" :disabled="busy" @click="ask(metric.example, null, null, false, 'report')">
               <strong>{{ metric.name }}</strong>
@@ -418,9 +459,13 @@ onMounted(async () => {
       <section v-else class="card saved">
         <p v-if="loadingReports" role="status">Загружаю отчёты…</p>
         <p v-else-if="!reports.length && !error">Сохранённые отчёты появятся здесь.</p>
-        <button v-for="report in reports" :key="report.id" type="button" @click="view(report)">
+        <template v-if="!loadingReports && reports.length">
+          <input v-model="savedSearch" class="lookup" type="search" aria-label="Поиск в отчётах" placeholder="Вопрос, показатель, период или фильтр">
+          <p role="status">Найдено {{ filteredReports.length }} из {{ reports.length }}</p>
+        </template>
+        <button v-for="report in filteredReports" v-show="!loadingReports" :key="report.id" type="button" :disabled="busy" @click="view(report)">
           <strong>{{ report.question }}</strong>
-          <span>{{ report.answer.explain.period }}</span>
+          <span>{{ report.answer.metric }} · {{ report.answer.explain.period }} · {{ report.answer.explain.filters }}</span>
         </button>
       </section>
     </main>

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { simulate } from './reportTools'
 
 const props = defineProps({ facts: { type: Array, required: true }, scenario: Object })
@@ -20,6 +20,11 @@ watch(() => props.scenario, scenario => {
   if (scenario) Object.assign(change, scenario)
 }, { immediate: true })
 const outcome = computed(() => simulate(base.value, change.price, change.volume, change.cost))
+const pinned = ref(null)
+function pin() {
+  pinned.value = { inputs: { ...change }, result: outcome.value }
+}
+watch(() => props.facts, () => { pinned.value = null })
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
 const sign = new Intl.NumberFormat('ru-RU', { signDisplay: 'exceptZero' })
 </script>
@@ -54,6 +59,31 @@ const sign = new Intl.NumberFormat('ru-RU', { signDisplay: 'exceptZero' })
       <strong v-if="outcome.required > outcome.count">Не хватает ещё {{ number.format(outcome.required - outcome.count) }}.</strong>
       <strong v-else>Цель достигнута.</strong>
     </p>
+    <div class="compare">
+      <button type="button" class="outline" @click="pin">{{ pinned ? 'Заменить вариант А' : 'Зафиксировать вариант А' }}</button>
+      <button v-if="pinned" type="button" class="text-button" @click="pinned = null">Убрать сравнение</button>
+    </div>
+    <template v-if="pinned">
+      <p>Меняй ползунки для варианта Б. Вариант А останется прежним до смены отчёта.</p>
+      <div class="comparison-table">
+        <table aria-label="Сравнение сценариев">
+          <thead><tr><th>Показатель</th><th>Вариант А</th><th>Вариант Б</th></tr></thead>
+          <tbody>
+            <tr v-for="control in controls" :key="control.key">
+              <th scope="row">{{ control.label }}</th>
+              <td>{{ sign.format(pinned.inputs[control.key]) }}%</td><td>{{ sign.format(change[control.key]) }}%</td>
+            </tr>
+            <tr><th scope="row">Выручка</th><td>{{ number.format(pinned.result.revenue) }} ₽</td><td>{{ number.format(outcome.revenue) }} ₽</td></tr>
+            <tr><th scope="row">Валовая прибыль</th><td>{{ number.format(pinned.result.profit) }} ₽</td><td>{{ number.format(outcome.profit) }} ₽</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p role="status"><b :class="outcome.profit < pinned.result.profit ? 'negative' : 'positive'">
+        {{ outcome.profit === pinned.result.profit ? 'Валовая прибыль одинакова.' :
+          'Вариант ' + (outcome.profit > pinned.result.profit ? 'Б' : 'А') + ' выгоднее на ' + number.format(Math.abs(outcome.profit - pinned.result.profit)) + ' ₽ по валовой прибыли.' }}
+      </b></p>
+    </template>
+    <small v-else>Зафиксируй расчёт и измени условия, чтобы сравнить два варианта.</small>
     <small>Это модель с постоянным составом корзины и тестовой себестоимостью. Изменение спроса задаёшь ты. Сценарий не меняет отчёт и данные в базе.</small>
   </details>
 </template>
@@ -70,4 +100,8 @@ input { accent-color: var(--green); margin: 8px 0 0; width: 100%; }
 .scenario-values strong { display: block; margin-top: 2px; font-size: 16px; font-variant-numeric: tabular-nums; }
 .negative { color: #a43828; }
 .positive { color: #086c56; }
+.compare { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.comparison-table { overflow: auto; }
+.comparison-table td { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.comparison-table thead th:not(:first-child) { text-align: right; }
 </style>

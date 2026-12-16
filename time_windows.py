@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 MSK = ZoneInfo("Europe/Moscow")
-DEMO = not os.environ.get("BI_DATABASE_URL")
+DEMO = os.environ.get("BI_DEMO", "").lower() in {"1", "true"} or not os.environ.get("BI_DATABASE_URL")
 SALES = "analytics.sales_feed" if DEMO else "analytics.sales"
 QUARTER_HOUR = r"\b(?:каждые|по|с шагом(?: в)?)\s+15\s+мин(?:ут\w*)?\b"
 WINDOW_WORDS = re.compile(r"\b(?:час(?:а|ов|у)?|минут\w*|мин|полчаса|сутки|почасов\w*|поминут\w*)\b|\d:\d\d")

@@ -32,25 +32,31 @@ def run_pg(tool, *args, check=True, quiet=False):
 
 
 def start_database():
-    LOCAL.mkdir(exist_ok=True)
-    credentials = LOCAL / "postgres.json"
-    if not credentials.exists():
-        credentials.write_text(json.dumps({role: secrets.token_urlsafe(32) for role in ("admin", "app")}),
-                               encoding="utf-8")
-    passwords = demo_credentials()
-    if not (DATA / "PG_VERSION").exists():
-        password_file = LOCAL / "initdb-password"
-        password_file.write_text(passwords["admin"] + "\n", encoding="ascii")
-        try:
-            run_pg("initdb", "-D", DATA, "--username=bi_admin", "--auth=scram-sha-256",
-                   "--encoding=UTF8", "--locale=C", f"--pwfile={password_file}")
-        finally:
-            password_file.unlink(missing_ok=True)
-    if run_pg("pg_ctl", "-D", DATA, "status", check=False, quiet=True).returncode:
-        run_pg("pg_ctl", "-D", DATA, "-l", LOCAL / "postgres.log", "-w", "start",
-               "-o", f"-h 127.0.0.1 -p {DB_PORT}")
+    if os.environ.get("BI_BOOTSTRAP_DATABASE_URL"):
+        from psycopg.conninfo import conninfo_to_dict
+        settings = conninfo_to_dict(os.environ["BI_BOOTSTRAP_DATABASE_URL"])
+        settings.pop("dbname", None)
+        passwords = {"app": os.environ["BI_APP_PASSWORD"]}
+    else:
+        LOCAL.mkdir(exist_ok=True)
+        credentials = LOCAL / "postgres.json"
+        if not credentials.exists():
+            credentials.write_text(json.dumps({role: secrets.token_urlsafe(32) for role in ("admin", "app")}),
+                                   encoding="utf-8")
+        passwords = demo_credentials()
+        if not (DATA / "PG_VERSION").exists():
+            password_file = LOCAL / "initdb-password"
+            password_file.write_text(passwords["admin"] + "\n", encoding="ascii")
+            try:
+                run_pg("initdb", "-D", DATA, "--username=bi_admin", "--auth=scram-sha-256",
+                       "--encoding=UTF8", "--locale=C", f"--pwfile={password_file}")
+            finally:
+                password_file.unlink(missing_ok=True)
+        if run_pg("pg_ctl", "-D", DATA, "status", check=False, quiet=True).returncode:
+            run_pg("pg_ctl", "-D", DATA, "-l", LOCAL / "postgres.log", "-w", "start",
+                   "-o", f"-h 127.0.0.1 -p {DB_PORT}")
 
-    settings = dict(host="127.0.0.1", port=DB_PORT, user="bi_admin", password=passwords["admin"], connect_timeout=5)
+        settings = dict(host="127.0.0.1", port=DB_PORT, user="bi_admin", password=passwords["admin"], connect_timeout=5)
     with psycopg.connect(dbname="postgres", autocommit=True, **settings) as connection:
         if not connection.execute("SELECT 1 FROM pg_database WHERE datname = 'bi_demo'").fetchone():
             connection.execute("CREATE DATABASE bi_demo")
@@ -118,7 +124,7 @@ def start_database():
         connection.execute("GRANT SELECT, INSERT ON workspace.reports TO bi_app")
         connection.execute("GRANT SELECT, INSERT, UPDATE ON workspace.gigachat_budget TO bi_app")
         connection.execute("GRANT USAGE ON SEQUENCE workspace.reports_id_seq TO bi_app")
-    print(f"PostgreSQL ready on 127.0.0.1:{DB_PORT}. Added sales: {inserted}")
+    print(f"PostgreSQL ready on {settings.get('host', 'localhost')}:{settings.get('port', DB_PORT)}. Added sales: {inserted}")
 
 
 if __name__ == "__main__":

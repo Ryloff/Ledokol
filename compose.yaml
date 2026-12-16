@@ -1,0 +1,54 @@
+name: ledokol
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: bi_admin
+      POSTGRES_PASSWORD: ${BI_ADMIN_PASSWORD:?Run python deployment/docker/configure.py}
+      POSTGRES_DB: bi_demo
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U bi_admin -d bi_demo']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  init:
+    image: ledokol-app:local
+    command: [sh, -c, 'python setup_demo.py && python metric_catalog.py']
+    environment:
+      BI_BOOTSTRAP_DATABASE_URL: postgresql://bi_admin:${BI_ADMIN_PASSWORD}@db:5432/bi_demo
+      BI_APP_PASSWORD: ${BI_APP_PASSWORD:?Run python deployment/docker/configure.py}
+      BI_METRICS_SOURCE: file
+      HF_HOME: /app/.local/models/huggingface
+    volumes:
+      - embedding_cache:/app/.local/models
+    depends_on:
+      db:
+        condition: service_healthy
+  app:
+    build: .
+    image: ledokol-app:local
+    environment:
+      BI_DATABASE_URL: postgresql://bi_app:${BI_APP_PASSWORD}@db:5432/bi_demo
+      BI_METRICS_SOURCE: postgres
+      BI_DEMO: '1'
+      GIGACHAT_CREDENTIALS: ${GIGACHAT_CREDENTIALS:-}
+      HF_HOME: /app/.local/models/huggingface
+    ports:
+      - '${BI_BIND_HOST:-127.0.0.1}:${BI_HTTP_PORT:-3000}:3000'
+    volumes:
+      - embedding_cache:/app/.local/models
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  postgres_data:
+  embedding_cache:

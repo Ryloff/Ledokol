@@ -1,0 +1,12 @@
+.local
+.venv
+.env
+.env.*
+.git
+__pycache__
+node_modules
+dist
+materials
+*.zip
+*.key
+*.pem

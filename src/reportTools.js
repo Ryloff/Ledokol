@@ -57,3 +57,21 @@ export function downloadReport(report) {
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+export function matchesQuery(text, query) {
+  const clean = s => String(s).toLowerCase().replaceAll('ё', 'е')
+  const source = clean(text)
+  return clean(query).trim().split(/\s+/).every(word => source.includes(word))
+}
+
+// Keep the original index for drill-down, secondary measures and partial flags.
+export function tableRows(rows, columns, query, sortKey, direction) {
+  const visible = rows.filter(row => matchesQuery(row.label, query))
+  if (sortKey === null) return visible
+  const get = row => sortKey === -1 ? row.label : sortKey === 0 ? row.value : columns[sortKey - 1].values[row.index]
+  return visible.sort((a, b) => {
+    const x = get(a), y = get(b)
+    if (x == null || y == null) return Number(x == null) - Number(y == null)
+    return direction * (sortKey === -1 ? String(x).localeCompare(String(y), 'ru', { numeric: true }) : x - y)
+  })
+}

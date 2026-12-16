@@ -47,7 +47,7 @@ const options = computed(() => {
   return {
     color: ['#107a64'],
     grid: { top: 15, right: 24, bottom: 10, left: 12, outerBoundsMode: 'auto' },
-    tooltip: { trigger: 'axis', confine: true, renderMode: 'richText', valueFormatter: (value) => format.format(value) + ' ' + props.unit },
+    tooltip: { trigger: 'axis', confine: true, renderMode: 'richText', valueFormatter: (value) => value == null ? '—' : format.format(value) + ' ' + props.unit },
     xAxis: horizontal ? numeric : category,
     yAxis: horizontal ? category : numeric,
     series: [{
